@@ -737,7 +737,7 @@ memori), penanganan crash, paket MSIX + signing, dokumentasi pengguna, rilis v1.
 | Paket MSIX: manifest, build & sign script, StartupTask, alias `islandctl` | ✅ paket dibuat; install oleh pengguna |
 | Panduan pengguna (`docs/panduan.md`) | ✅ |
 | Fidelitas animasi vs rekaman iPhone | ⏸ butuh rekaman iPhone sebagai acuan |
-| Rilis v1.0 | ⏸ versi 0.9.0; 1.0 setelah uji nyata pengguna |
+| Rilis v1.0 | ⏸ versi 0.9.0; 1.0 setelah uji nyata pengguna ([checklist](docs/uji-rilis-1.0.md)) |
 
 ---
 

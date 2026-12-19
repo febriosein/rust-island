@@ -2,7 +2,8 @@
 
 Island bergaya Dynamic Island iPhone untuk Windows 11, ditulis dengan Rust.
 Panduan pemakaian: [docs/panduan.md](docs/panduan.md). Rencana lengkap ada di [PLAN.md](PLAN.md),
-keputusan arsitektur di [docs/adr](docs/adr), API untuk app & skrip di [docs/api.md](docs/api.md).
+keputusan arsitektur di [docs/adr](docs/adr), API untuk app & skrip di [docs/api.md](docs/api.md), checklist uji
+rilis di [docs/uji-rilis-1.0.md](docs/uji-rilis-1.0.md).
 
 Status: **versi 0.9.0 (kandidat rilis), Fase 0–8 selesai** — engine island, Now Playing (Spotify, YouTube di browser, dan app
 lain yang mendukung kontrol media Windows), HUD sistem, multi-aktivitas (timer, stopwatch,
