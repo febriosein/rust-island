@@ -32,7 +32,9 @@ type LayoutKey = (String, TextStyle, u32, u8, bool);
 pub struct ContentCache {
     factory: ID2D1Factory1,
     dwrite: IDWriteFactory,
-    formats: HashMap<TextStyle, (IDWriteTextFormat, bool)>,
+    formats: HashMap<TextStyle, TextFormat>,
+    /// Koleksi font Inter (None = Segoe UI).
+    inter: Option<IDWriteFontCollection>,
     tnum: IDWriteTypography,
     layouts: RefCell<HashMap<LayoutKey, (IDWriteTextLayout, f32, f32)>>,
     images: HashMap<u64, (ID2D1BitmapBrush1, f32)>,
@@ -76,25 +78,147 @@ fn v(x: f32, y: f32) -> Vector2 {
 
 const TEXT_OPTIONS: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
 
-/// (font, tebal, ukuran, angka tabular, potong dengan elipsis)
-fn style_spec(style: TextStyle) -> (PCWSTR, DWRITE_FONT_WEIGHT, f32, bool, bool) {
-    let display = w!("Segoe UI Variable Display");
-    let text = w!("Segoe UI Variable Text");
-    match style {
-        TextStyle::Title => (display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 16.5, false, true),
-        TextStyle::Subtitle => (text, DWRITE_FONT_WEIGHT_REGULAR, 14.0, false, true),
-        TextStyle::Time => (text, DWRITE_FONT_WEIGHT_MEDIUM, 12.0, true, false),
-        TextStyle::BigTime => (display, DWRITE_FONT_WEIGHT_LIGHT, 42.0, true, false),
-        TextStyle::Label => (text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0, false, true),
-        TextStyle::Counter => (display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 16.0, true, false),
-        TextStyle::Mini => (text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 10.5, true, false),
-        TextStyle::Body => (text, DWRITE_FONT_WEIGHT_REGULAR, 12.5, false, true),
+/// Inter (SIL OFL 1.1, lihat `assets/fonts/LICENSE-Inter.txt`): padanan legal SF Pro yang
+/// dipakai iPhone. Di-embed ke exe agar tidak bergantung pada font yang terpasang.
+static INTER: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
+const INTER_FAMILY: PCWSTR = w!("Inter Variable");
+
+/// Muat Inter ke koleksi font khusus dengan rentang sumbu variabel penuh (bobot 100–900, ukuran
+/// optik 14–32), agar bobot & ukuran optik bisa diatur persis seperti SF Pro Text/Display.
+/// `None` bila gagal (mis. Windows lama tanpa DirectWrite 1803): renderer kembali ke Segoe UI.
+fn load_inter(dwrite: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+    let load = || -> windows::core::Result<IDWriteFontCollection> {
+        unsafe {
+            let f5: IDWriteFactory5 = dwrite.cast()?;
+            let f6: IDWriteFactory6 = dwrite.cast()?;
+            let loader = f5.CreateInMemoryFontFileLoader()?;
+            dwrite.RegisterFontFileLoader(&loader)?;
+            let file = loader.CreateInMemoryFontFileReference(
+                dwrite,
+                INTER.as_ptr().cast(),
+                INTER.len() as u32,
+                None::<&windows::core::IUnknown>,
+            )?;
+            let builder = f6.CreateFontSetBuilder()?;
+            let ranges = [
+                DWRITE_FONT_AXIS_RANGE {
+                    axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+                    minValue: 100.0,
+                    maxValue: 900.0,
+                },
+                DWRITE_FONT_AXIS_RANGE {
+                    axisTag: DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE,
+                    minValue: 14.0,
+                    maxValue: 32.0,
+                },
+            ];
+            // Tanpa properti eksplisit, AddFont mendaftarkan font tanpa nama keluarga.
+            let props = [
+                DWRITE_FONT_PROPERTY {
+                    propertyId: DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME,
+                    propertyValue: INTER_FAMILY,
+                    localeName: w!("en-us"),
+                },
+                DWRITE_FONT_PROPERTY {
+                    propertyId: DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FAMILY_NAME,
+                    propertyValue: INTER_FAMILY,
+                    localeName: w!("en-us"),
+                },
+            ];
+            let defaults = [
+                DWRITE_FONT_AXIS_VALUE {
+                    axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+                    value: 400.0,
+                },
+                DWRITE_FONT_AXIS_VALUE {
+                    axisTag: DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE,
+                    value: 14.0,
+                },
+            ];
+            builder.AddFont(&file, 0, DWRITE_FONT_SIMULATIONS_NONE, &defaults, &ranges, &props)?;
+            let set = builder.CreateFontSet()?;
+            let collection =
+                f6.CreateFontCollectionFromFontSet(&set, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC)?;
+            let (mut index, mut exists) = (0u32, windows::core::BOOL(0));
+            collection.FindFamilyName(INTER_FAMILY, &mut index, &mut exists)?;
+            if !exists.as_bool() {
+                let mut names = Vec::new();
+                for i in 0..collection.GetFontFamilyCount() {
+                    let mut buf = [0u16; 64];
+                    let named = collection
+                        .GetFontFamily(i)
+                        .and_then(|f| f.GetFamilyNames())
+                        .and_then(|l| l.GetString(0, &mut buf));
+                    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                    names.push(if named.is_ok() {
+                        String::from_utf16_lossy(&buf[..end])
+                    } else {
+                        "(tanpa nama)".into()
+                    });
+                }
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_FAIL,
+                    format!("keluarga Inter Variable tidak ditemukan; yang ada: {names:?}"),
+                ));
+            }
+            collection.cast()
+        }
+    };
+    match load() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("font Inter gagal dimuat, memakai Segoe UI: {e}");
+            None
+        }
     }
 }
 
-const ALL_STYLES: [TextStyle; 8] = [
+/// Tipografi island mengikuti iOS (SF Pro): ukuran pt, bobot (sumbu `wght`), angka tabular,
+/// potong dengan elipsis.
+struct StyleSpec {
+    size: f32,
+    weight: f32,
+    tnum: bool,
+    trim: bool,
+}
+
+fn style_spec(style: TextStyle) -> StyleSpec {
+    let (size, weight, tnum, trim) = match style {
+        // iOS Headline 17 semibold: judul lagu, nama penelepon, judul notifikasi.
+        TextStyle::Title => (17.0, 600.0, false, true),
+        // iOS Subheadline 15: label kedua (nama app, subjudul, isi notifikasi).
+        TextStyle::Subtitle => (15.0, 400.0, false, true),
+        // iOS Body 17 regular: artis lagu di kartu musik (sebesar judul, abu-abu).
+        TextStyle::BodyLarge => (17.0, 400.0, false, true),
+        // Waktu progress musik: Caption 12, angka tabular.
+        TextStyle::Time => (12.0, 500.0, true, true),
+        // Angka besar timer/stopwatch (SF Pro Display tipis).
+        TextStyle::BigTime => (36.0, 300.0, true, false),
+        // Teks status compact ("Silent", "Charging"): 15 semibold.
+        TextStyle::Label => (15.0, 600.0, false, true),
+        TextStyle::Counter => (16.0, 600.0, true, false),
+        TextStyle::Mini => (11.0, 600.0, true, false),
+        // iOS Footnote 13: teks kecil di bawah (aktivitas eksternal, isi alert).
+        TextStyle::Body => (13.0, 400.0, false, true),
+    };
+    StyleSpec {
+        size,
+        weight,
+        tnum,
+        trim,
+    }
+}
+
+/// Jarak huruf dinamis Inter (dari rsms.me/inter/dynmetrics, setara tracking SF Pro): sedikit
+/// renggang di ukuran kecil, rapat di ukuran besar. Hasil dalam em.
+fn inter_tracking(size: f32) -> f32 {
+    -0.0223 + 0.185 * (-0.1745 * size).exp()
+}
+
+const ALL_STYLES: [TextStyle; 9] = [
     TextStyle::Title,
     TextStyle::Subtitle,
+    TextStyle::BodyLarge,
     TextStyle::Time,
     TextStyle::BigTime,
     TextStyle::Label,
@@ -103,26 +227,57 @@ const ALL_STYLES: [TextStyle; 8] = [
     TextStyle::Body,
 ];
 
+struct TextFormat {
+    format: IDWriteTextFormat,
+    tnum: bool,
+    /// Jarak tambahan setelah tiap karakter (DIP).
+    tracking: f32,
+}
+
 fn text_formats(
     dwrite: &IDWriteFactory,
+    inter: Option<&IDWriteFontCollection>,
     scale: f32,
     locale: PCWSTR,
-) -> Result<HashMap<TextStyle, (IDWriteTextFormat, bool)>> {
+) -> Result<HashMap<TextStyle, TextFormat>> {
     let mut formats = HashMap::new();
     unsafe {
         for style in ALL_STYLES {
-            let (family, weight, size, tnum, trim) = style_spec(style);
-            let format = dwrite.CreateTextFormat(
-                family,
-                None,
-                weight,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size * scale,
-                locale,
-            )?;
+            let s = style_spec(style);
+            let size = s.size * scale;
+            let format: IDWriteTextFormat = match inter {
+                Some(collection) => {
+                    let f6: IDWriteFactory6 = dwrite.cast()?;
+                    let axes = [
+                        DWRITE_FONT_AXIS_VALUE {
+                            axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+                            value: s.weight,
+                        },
+                        // Ukuran optik mengikuti ukuran huruf, seperti SF Pro Text → Display.
+                        DWRITE_FONT_AXIS_VALUE {
+                            axisTag: DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE,
+                            value: size.clamp(14.0, 32.0),
+                        },
+                    ];
+                    f6.CreateTextFormat(INTER_FAMILY, collection, &axes, size, locale)?
+                        .cast()?
+                }
+                None => dwrite.CreateTextFormat(
+                    if s.size >= 20.0 {
+                        w!("Segoe UI Variable Display")
+                    } else {
+                        w!("Segoe UI Variable Text")
+                    },
+                    None,
+                    DWRITE_FONT_WEIGHT(s.weight as i32),
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    locale,
+                )?,
+            };
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            if trim {
+            if s.trim {
                 let sign = dwrite.CreateEllipsisTrimmingSign(&format)?;
                 let trimming = DWRITE_TRIMMING {
                     granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -131,7 +286,19 @@ fn text_formats(
                 };
                 format.SetTrimming(&trimming, &sign)?;
             }
-            formats.insert(style, (format, tnum));
+            let tracking = if inter.is_some() {
+                inter_tracking(size) * size
+            } else {
+                0.0
+            };
+            formats.insert(
+                style,
+                TextFormat {
+                    format,
+                    tnum: s.tnum,
+                    tracking,
+                },
+            );
         }
     }
     Ok(formats)
@@ -140,7 +307,8 @@ fn text_formats(
 impl ContentCache {
     pub fn new(factory: &ID2D1Factory1, dwrite: IDWriteFactory, d2d: &ID2D1DeviceContext) -> Result<Self> {
         unsafe {
-            let formats = text_formats(&dwrite, 1.0, w!("id-ID"))?;
+            let inter = load_inter(&dwrite);
+            let formats = text_formats(&dwrite, inter.as_ref(), 1.0, w!("id-ID"))?;
             let tnum = dwrite.CreateTypography()?;
             tnum.AddFontFeature(DWRITE_FONT_FEATURE {
                 nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
@@ -166,6 +334,7 @@ impl ContentCache {
                 factory: factory.clone(),
                 dwrite,
                 formats,
+                inter,
                 tnum,
                 layouts: RefCell::new(HashMap::new()),
                 images: HashMap::new(),
@@ -198,7 +367,7 @@ impl ContentCache {
         let locale = if english { w!("en-US") } else { w!("id-ID") };
         let changed = (text_scale - self.text_scale).abs() > 0.001 || high_contrast != self.high_contrast;
         if (text_scale - self.text_scale).abs() > 0.001 {
-            self.formats = text_formats(&self.dwrite, text_scale, locale)?;
+            self.formats = text_formats(&self.dwrite, self.inter.as_ref(), text_scale, locale)?;
             self.layouts.borrow_mut().clear();
             self.text_scale = text_scale;
         }
@@ -301,11 +470,26 @@ impl ContentCache {
         if let Some(hit) = self.layouts.borrow().get(&key) {
             return Ok(hit.clone());
         }
-        let (format, tnum) = &self.formats[&style];
+        let TextFormat {
+            format,
+            tnum,
+            tracking,
+        } = &self.formats[&style];
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             let width = if marquee { 10_000.0 } else { max_w.max(1.0) };
             let layout = self.dwrite.CreateTextLayout(&wide, format, width, 1_000.0)?;
+            if *tracking != 0.0 {
+                layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(
+                    0.0,
+                    *tracking,
+                    0.0,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: wide.len() as u32,
+                    },
+                )?;
+            }
             if *tnum {
                 layout.SetTypography(
                     &self.tnum,
@@ -434,10 +618,17 @@ impl ContentCache {
                     let inset = match (background.is_some(), glyph) {
                         (_, Glyph::Music) => 0.24,
                         (_, Glyph::Document) => 0.08,
-                        (true, Glyph::Phone) => 0.26,
+                        (true, Glyph::Phone | Glyph::PhoneDown) => 0.26,
                         (true, _) => 0.31,
-                        // Ikon status (stopwatch, HUD) mengisi bingkainya; tombol media diberi
-                        // ruang agar area sentuhnya lebih besar dari ikonnya.
+                        // Kontrol media iPhone besar: ikon jeda ±30 pt di bingkai 60 pt (aktif maupun
+                        // nonaktif, agar ukurannya tidak melompat).
+                        (false, Glyph::Play | Glyph::Pause | Glyph::Next | Glyph::Previous)
+                            if frame.w >= 40.0 =>
+                        {
+                            0.2
+                        }
+                        // Ikon status (stopwatch, HUD) mengisi bingkainya; tombol lain diberi ruang
+                        // agar area sentuhnya lebih besar dari ikonnya.
                         (false, _) if p.node.action.is_none() => 0.06,
                         (false, _) => 0.27,
                     };
@@ -517,10 +708,14 @@ impl ContentCache {
                     };
                     let y = frame.center_y() - thick / 2.0;
                     let track = Rect::new(frame.x, y, frame.w, thick);
-                    self.brush.SetColor(&d2c(Color::WHITE.with_alpha(0.22)));
+                    // iPhone: jalur putih ±12%, isi abu-abu (putih 60%) yang menjadi terang saat
+                    // disentuh/digeser.
+                    self.brush.SetColor(&d2c(Color::WHITE.with_alpha(0.12)));
                     d2d.FillRoundedRectangle(&rounded(track, thick / 2.0), &self.brush);
                     let filled = Rect::new(frame.x, y, (frame.w * value.clamp(0.0, 1.0)).max(thick), thick);
-                    self.brush.SetColor(&d2c(tint.with_alpha(0.92)));
+                    let active = f.scrubbing || hovered;
+                    self.brush
+                        .SetColor(&d2c(if active { tint.with_alpha(1.0) } else { *tint }));
                     d2d.FillRoundedRectangle(&rounded(filled, thick / 2.0), &self.brush);
                 }
             }
@@ -1061,6 +1256,16 @@ fn build_phase5_glyphs(factory: &ID2D1Factory1, map: &mut HashMap<Glyph, GlyphGe
         vec![circle(f, 0.27, 0.76, 0.15)?, circle(f, 0.76, 0.27, 0.15)?],
     )?;
     map.insert(Glyph::Phone, fill_stroke(Some(ends), Some((handset, 0.2))));
+    // Gagang mendatar (seperti phone.down.fill) untuk tombol tolak.
+    let handset_down = lines(f, &[arc(0.5, 0.85, 0.42, 218.0, 322.0)])?;
+    let ends_down = group(
+        f,
+        vec![circle(f, 0.19, 0.58, 0.14)?, circle(f, 0.81, 0.58, 0.14)?],
+    )?;
+    map.insert(
+        Glyph::PhoneDown,
+        fill_stroke(Some(ends_down), Some((handset_down, 0.2))),
+    );
 
     // Rak (tray): baki dengan cekungan.
     let tray = lines(

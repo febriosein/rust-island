@@ -64,13 +64,23 @@ impl Color {
 
     pub const WHITE: Color = Color::new(1.0, 1.0, 1.0, 1.0);
     pub const BLACK: Color = Color::new(0.0, 0.0, 0.0, 1.0);
-    /// Teks sekunder di atas hitam.
-    pub const DIM: Color = Color::new(1.0, 1.0, 1.0, 0.55);
-    /// Tombol yang tidak tersedia.
-    pub const DISABLED: Color = Color::new(1.0, 1.0, 1.0, 0.25);
-    pub const ORANGE: Color = Color::new(1.0, 0.62, 0.04, 1.0);
-    pub const RED: Color = Color::new(1.0, 0.27, 0.23, 1.0);
-    pub const GREEN: Color = Color::new(0.2, 0.84, 0.35, 1.0);
+    // Warna sistem iOS mode gelap (UIColor), sama dengan yang dipakai Dynamic Island.
+    /// Teks sekunder di atas hitam (secondaryLabel).
+    pub const DIM: Color = Color::new(0.922, 0.922, 0.961, 0.6);
+    /// Tombol yang tidak tersedia (tertiaryLabel).
+    pub const DISABLED: Color = Color::new(0.922, 0.922, 0.961, 0.3);
+    /// systemOrange #FF9F0A.
+    pub const ORANGE: Color = Color::new(1.0, 0.624, 0.039, 1.0);
+    /// systemRed #FF453A.
+    pub const RED: Color = Color::new(1.0, 0.271, 0.227, 1.0);
+    /// systemGreen #30D158.
+    pub const GREEN: Color = Color::new(0.188, 0.820, 0.345, 1.0);
+    /// systemBlue #0A84FF.
+    pub const BLUE: Color = Color::new(0.039, 0.518, 1.0, 1.0);
+    /// systemIndigo #5E5CE6 (Focus).
+    pub const INDIGO: Color = Color::new(0.369, 0.361, 0.902, 1.0);
+    /// Latar tombol bulat abu-abu (secondarySystemFill), mis. tombol X timer.
+    pub const FILL: Color = Color::new(0.471, 0.471, 0.502, 0.32);
 
     pub fn from_rgb8(r: u8, g: u8, b: u8) -> Self {
         Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)

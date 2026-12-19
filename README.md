@@ -180,3 +180,12 @@ docs/adr/                keputusan arsitektur & hasil pengukuran
 ```powershell
 cargo test --workspace
 ```
+
+## Font & pihak ketiga
+
+Teks island memakai **Inter** (© The Inter Project Authors, lisensi SIL Open Font License 1.1),
+di-embed ke `island.exe` dari `crates/island-app/assets/fonts/InterVariable.ttf`. Lisensinya ada di
+[`crates/island-app/assets/fonts/LICENSE-Inter.txt`](crates/island-app/assets/fonts/LICENSE-Inter.txt)
+dan ikut masuk paket MSIX. Inter dipilih karena paling mirip SF Pro (font iPhone). SF Pro sendiri
+tidak dipakai: lisensi Apple hanya mengizinkannya untuk mockup UI di platform Apple. Bila Inter gagal
+dimuat, island kembali ke Segoe UI Variable.

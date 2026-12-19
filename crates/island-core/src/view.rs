@@ -29,6 +29,8 @@ impl Key {
 pub enum TextStyle {
     Title,
     Subtitle,
+    /// Seukuran Title tapi reguler (artis lagu, seperti iOS Body).
+    BodyLarge,
     Time,
     BigTime,
     Label,
@@ -75,6 +77,8 @@ pub enum Glyph {
     Repeat,
     Bell,
     Phone,
+    /// Gagang telepon mendatar (tolak panggilan).
+    PhoneDown,
     Tray,
     Share,
     Camera,
@@ -100,6 +104,8 @@ pub enum Action {
     TimerCancel,
     TimerRepeat,
     OpenNotification,
+    /// Tolak panggilan / tutup banner tanpa membuka app.
+    DismissNotification,
     ShelfShare,
     ShelfClear,
     /// Klik / seret file ke-n di shelf.
@@ -432,13 +438,13 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
         .marquee(),
         text(
             ("artist", track),
-            Rect::new(text_x, art.center_y() + 1.0, text_w, 20.0),
+            Rect::new(text_x, art.center_y() + 1.0, text_w, 22.0),
             if m.artist.is_empty() {
                 m.app_name.clone()
             } else {
                 m.artist.clone()
             },
-            TextStyle::Subtitle,
+            TextStyle::BodyLarge,
             Color::DIM,
             Align::Leading,
         ),
@@ -467,7 +473,7 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
                 Rect::new(bar_x, row_y, bar_w, 16.0),
                 Content::Progress {
                     value: (pos / m.duration) as f32,
-                    tint: Color::WHITE,
+                    tint: Color::WHITE.with_alpha(0.6),
                 },
             )
             .action(m.can_seek.then_some(Action::MediaSeek)),
@@ -553,28 +559,17 @@ fn clock_banner(
         )
         .action(Some(action))
     };
-    // Lebar angka BigTime (tabular): ±23 DIP per digit, ±11 per pemisah.
+    // Lebar angka BigTime (Inter 36 pt, tabular, setelah tracking): ±22 DIP per digit, ±10 per pemisah.
     let digits = time.chars().filter(|c| c.is_ascii_digit()).count() as f32;
     let seps = time.chars().count() as f32 - digits;
-    let time_w = (digits * 23.0 + seps * 11.0 + 4.0).min(r.w - 2.0 * (pad + size) - 30.0);
+    let time_w = (digits * 22.0 + seps * 10.0 + 4.0).min(r.w - 2.0 * (pad + size) - 30.0);
     let time_x = r.right() - 20.0 - time_w;
     let first = r.x + pad;
-    vec![
+    let label_x = first + 2.0 * size + 20.0;
+    let label_w = time_x - 8.0 - label_x;
+    let mut nodes = vec![
         button("left", left, first),
         button("right", right, first + size + 10.0),
-        text(
-            (key, "label", label_color.r.to_bits()),
-            Rect::new(
-                first + 2.0 * size + 20.0,
-                cy - 4.0,
-                (time_x - 8.0 - (first + 2.0 * size + 20.0)).max(10.0),
-                22.0,
-            ),
-            label.to_string(),
-            TextStyle::Label,
-            label_color,
-            Align::Trailing,
-        ),
         text(
             (key, "time"),
             Rect::new(time_x, cy - 28.0, time_w, 56.0),
@@ -583,12 +578,27 @@ fn clock_banner(
             time_color,
             Align::Trailing,
         ),
-    ]
+    ];
+    // Angka panjang (stopwatch lewat 1 jam) memakan ruang label: label dihilangkan daripada
+    // terpotong jadi "S…".
+    if label_w >= CLOCK_LABEL_MIN_W {
+        nodes.push(text(
+            (key, "label", label_color.r.to_bits()),
+            Rect::new(label_x, cy - 4.0, label_w, 22.0),
+            label.to_string(),
+            TextStyle::Subtitle,
+            label_color,
+            Align::Trailing,
+        ));
+    }
+    nodes
 }
+
+/// Lebar minimum label di kapsul timer/stopwatch ("Stopwatch", "Timer selesai").
+const CLOCK_LABEL_MIN_W: f32 = 64.0;
 
 fn stopwatch_expanded(sw: StopwatchView, r: Rect) -> Vec<Node> {
     let toggle = if sw.running { Glyph::Pause } else { Glyph::Play };
-    let gray = Color::new(0.55, 0.55, 0.58, 1.0);
     clock_banner(
         r,
         "sw",
@@ -599,15 +609,10 @@ fn stopwatch_expanded(sw: StopwatchView, r: Rect) -> Vec<Node> {
         (
             toggle,
             Color::ORANGE,
-            Color::ORANGE.with_alpha(0.22),
+            Color::ORANGE.with_alpha(0.18),
             Action::StopwatchToggle,
         ),
-        (
-            Glyph::Close,
-            Color::WHITE,
-            gray.with_alpha(0.35),
-            Action::StopwatchStop,
-        ),
+        (Glyph::Close, Color::WHITE, Color::FILL, Action::StopwatchStop),
     )
 }
 
@@ -950,7 +955,7 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
         // iPhone: bulan berwarna di kiri, status singkat ("On") berwarna sama di kanan.
         AlertKind::Focus { active } => {
             let (color, s) = if *active {
-                (Color::new(0.37, 0.36, 0.90, 1.0), i18n::s().on)
+                (Color::INDIGO, i18n::s().on)
             } else {
                 (Color::DIM, i18n::s().off)
             };
@@ -998,13 +1003,7 @@ fn timer_compact(t: TimerView, r: Rect) -> Vec<Node> {
 }
 
 fn timer_expanded(t: TimerView, r: Rect) -> Vec<Node> {
-    let gray = Color::new(0.55, 0.55, 0.58, 1.0);
-    let close = (
-        Glyph::Close,
-        Color::WHITE,
-        gray.with_alpha(0.35),
-        Action::TimerCancel,
-    );
+    let close = (Glyph::Close, Color::WHITE, Color::FILL, Action::TimerCancel);
     let (label, color, left) = if t.ringing {
         // Ulangi (oranye) + hentikan (abu-abu), seperti alarm timer iPhone.
         (
@@ -1013,7 +1012,7 @@ fn timer_expanded(t: TimerView, r: Rect) -> Vec<Node> {
             (
                 Glyph::Repeat,
                 Color::ORANGE,
-                Color::ORANGE.with_alpha(0.22),
+                Color::ORANGE.with_alpha(0.18),
                 Action::TimerRepeat,
             ),
         )
@@ -1025,7 +1024,7 @@ fn timer_expanded(t: TimerView, r: Rect) -> Vec<Node> {
             (
                 glyph,
                 Color::ORANGE,
-                Color::ORANGE.with_alpha(0.22),
+                Color::ORANGE.with_alpha(0.18),
                 Action::TimerToggle,
             ),
         )
@@ -1067,7 +1066,21 @@ fn notification_nodes(
                 background: Some(Color::GREEN.with_alpha(0.2)),
             },
         ));
+        // Tombol iPhone: tolak (merah) lalu angkat (hijau), 50 pt, jarak 11 pt.
         let button = Rect::new(r.right() - pad - 50.0, r.center_y() - 25.0, 50.0, 50.0);
+        let decline = Rect::new(button.x - 11.0 - 50.0, button.y, 50.0, 50.0);
+        nodes.push(
+            Node::new(
+                Key::of(("notif-decline", id)),
+                decline,
+                Content::Glyph {
+                    glyph: Glyph::PhoneDown,
+                    color: Color::WHITE,
+                    background: Some(Color::RED),
+                },
+            )
+            .action(Some(Action::DismissNotification)),
+        );
         nodes.push(
             Node::new(
                 Key::of(("notif-answer", id)),
@@ -1080,7 +1093,7 @@ fn notification_nodes(
             )
             .action(Some(Action::OpenNotification)),
         );
-        let w = button.x - 10.0 - x;
+        let w = decline.x - 10.0 - x;
         nodes.push(text(
             ("notif-app", id),
             Rect::new(x, r.y + 17.0, w, 18.0),
@@ -1211,7 +1224,6 @@ fn shelf_expanded(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
     )];
     // Tombol bagikan (Nearby Share) & kosongkan, kanan atas.
     let size = 30.0;
-    let gray = Color::new(0.55, 0.55, 0.58, 1.0);
     nodes.push(
         Node::new(
             Key::of("shelf-share"),
@@ -1219,7 +1231,7 @@ fn shelf_expanded(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
             Content::Glyph {
                 glyph: Glyph::Share,
                 color: Color::WHITE,
-                background: Some(gray.with_alpha(0.35)),
+                background: Some(Color::FILL),
             },
         )
         .action(Some(Action::ShelfShare)),
@@ -1231,17 +1243,18 @@ fn shelf_expanded(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
             Content::Glyph {
                 glyph: Glyph::Close,
                 color: Color::WHITE,
-                background: Some(gray.with_alpha(0.35)),
+                background: Some(Color::FILL),
             },
         )
         .action(Some(Action::ShelfClear)),
     );
-    let tile = 64.0;
-    let gap = (r.w - 2.0 * pad - tile * SHELF_TILES as f32) / (SHELF_TILES - 1) as f32;
+    // Ukuran tile mengikuti lebar kartu dengan jarak tetap, agar label nama tidak bertumpuk.
+    let gap = 10.0;
+    let tile = (r.w - 2.0 * pad - gap * (SHELF_TILES - 1) as f32) / SHELF_TILES as f32;
     let top = r.y + 48.0;
     for (i, f) in files.iter().take(SHELF_TILES).enumerate() {
         let x = r.x + pad + i as f32 * (tile + gap);
-        let icon = Rect::new(x + 8.0, top, tile - 16.0, tile - 16.0);
+        let icon = Rect::new(x + 6.0, top, tile - 12.0, tile - 12.0);
         let content = if f.has_icon {
             Content::Artwork {
                 id: f.id,
@@ -1265,7 +1278,7 @@ fn shelf_expanded(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
         };
         nodes.push(text(
             ("shelf-name", f.id),
-            Rect::new(x - 4.0, top + tile - 10.0, tile + 8.0, 16.0),
+            Rect::new(x - gap / 2.0 + 1.0, top + tile - 8.0, tile + gap - 2.0, 16.0),
             name,
             TextStyle::Time,
             Color::DIM,
@@ -1424,7 +1437,11 @@ fn external_expanded(e: &ExternalView, r: Rect) -> Vec<Node> {
         nodes.extend(lead);
         leading.right() + 14.0
     };
-    let trailing_w = if e.trailing.text.is_some() { 110.0 } else { 34.0 };
+    // Ruang teks kanan sesuai panjang teksnya (Counter ±11 DIP per karakter), bukan selalu 110:
+    // "62%" cukup ±42 DIP sehingga judul tidak terpotong terlalu dini.
+    let trailing_w = e.trailing.text.as_ref().map_or(34.0, |t| {
+        (t.chars().count() as f32 * 11.0 + 8.0).clamp(34.0, 110.0)
+    });
     let text_right = if e.trailing.is_empty() {
         r.right() - pad
     } else {
@@ -1432,7 +1449,7 @@ fn external_expanded(e: &ExternalView, r: Rect) -> Vec<Node> {
             ("x-et", h),
             &e.trailing,
             Rect::new(r.right() - pad - 34.0, r.y + 20.0, 34.0, 34.0),
-            Rect::new(r.right() - pad - 110.0, r.y + 18.0, 110.0, 26.0),
+            Rect::new(r.right() - pad - trailing_w, r.y + 18.0, trailing_w, 26.0),
             TextStyle::Counter,
             Align::Trailing,
             e.tint,
@@ -2078,6 +2095,67 @@ mod phase5_tests {
                 .iter()
                 .any(|n| matches!(&n.content, Content::Text { text, .. } if text == "+4 lagi"))
         );
+    }
+
+    fn overlaps(a: Rect, b: Rect) -> bool {
+        a.x < b.right() - 0.5 && b.x < a.right() - 0.5 && a.y < b.bottom() - 0.5 && b.y < a.bottom() - 0.5
+    }
+
+    #[test]
+    fn shelf_names_do_not_overlap() {
+        let files: Vec<ShelfFileView> = (0..5)
+            .map(|i| ShelfFileView {
+                id: i,
+                name: format!("dokumen-panjang-{i}.pdf"),
+                has_icon: true,
+            })
+            .collect();
+        let mut vm = base();
+        vm.shelf = Some(&files);
+        let p = Presentation::Expanded(ActivityKind::Shelf);
+        let names: Vec<Rect> = build(p, &ShapeTarget::for_presentation(p), &vm)
+            .iter()
+            .filter(|n| matches!(n.content, Content::Text { .. }) && n.frame.y > 40.0)
+            .map(|n| n.frame)
+            .collect();
+        assert_eq!(names.len(), 5);
+        for (i, a) in names.iter().enumerate() {
+            for b in &names[i + 1..] {
+                assert!(!overlaps(*a, *b), "label nama shelf bertumpuk: {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_stopwatch_drops_label_instead_of_overlapping() {
+        for elapsed in [1.93, 754.0, 3725.5, 45_296.78] {
+            let mut vm = base();
+            vm.stopwatch = Some(StopwatchView {
+                elapsed,
+                running: true,
+            });
+            let p = Presentation::Expanded(ActivityKind::Stopwatch);
+            let nodes = build(p, &ShapeTarget::for_presentation(p), &vm);
+            let texts: Vec<&Node> = nodes
+                .iter()
+                .filter(|n| matches!(n.content, Content::Text { .. }))
+                .collect();
+            for (i, a) in texts.iter().enumerate() {
+                for b in &texts[i + 1..] {
+                    assert!(
+                        !overlaps(a.frame, b.frame),
+                        "{elapsed}: teks bertumpuk {:?} {:?}",
+                        a.frame,
+                        b.frame
+                    );
+                }
+                assert!(
+                    a.frame.w >= CLOCK_LABEL_MIN_W.min(60.0),
+                    "{elapsed}: teks terlalu sempit {:?}",
+                    a.frame
+                );
+            }
+        }
     }
 
     #[test]

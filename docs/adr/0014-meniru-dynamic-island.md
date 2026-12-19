@@ -30,6 +30,13 @@ di [`docs/analisis-dynamic-island.md`](../analisis-dynamic-island.md).
   - Isi compact di tengah vertikal.
   - Alert mikrofon bergaya Silent (lencana kapsul merah).
   - Timer/stopwatch terbuka berupa kapsul lebar, bukan kartu.
+- **Font & warna:**
+  - Inter (SIL OFL) di-embed sebagai pengganti SF Pro. SF Pro tidak boleh dipakai di luar
+    platform Apple.
+  - Bobot dan ukuran optik diatur lewat sumbu variabel DirectWrite.
+  - Tipografi mengikuti skala iOS (17/15/13 pt).
+  - Warna memakai warna sistem iOS mode gelap.
+  - Fallback ke Segoe UI Variable bila font gagal dimuat.
 
 ## Konsekuensi
 

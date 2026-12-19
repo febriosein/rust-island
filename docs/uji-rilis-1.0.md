@@ -179,6 +179,10 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
       kirimkan isinya).
 - [ ] **N4** Animasi terasa halus di monitor Anda (buka/tutup, split, HUD); `Ctrl+Alt+F` menampilkan
       FPS. Catat refresh rate monitor dan GPU bila ada patah-patah.
+- [ ] **N5** Gerak seperti iPhone (lihat `docs/analisis-dynamic-island.md`): saat musik compact lalu
+      HUD muncul (mis. mute mic), pil mengecil dulu ke ukuran diam, lalu melebar dan isi baru muncul
+      dari buram; volume yang diubah terus tidak mengulang animasi; tidak ada isi lama yang "muncul
+      lagi" atau bergeser selama transisi.
 
 ## Kriteria rilis 1.0
 

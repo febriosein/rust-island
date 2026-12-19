@@ -133,6 +133,38 @@ dari jarak 73 pt. Hal ini dikunci oleh test `iphone_fidelity` di `island-core/sr
 - **Banner:** avatar ±48 pt di tengah vertikal, label abu-abu kecil di atas, nama/judul besar putih.
   Panggilan memakai tombol bulat 50 pt.
 
+## 6b. Tipografi & warna
+
+- **Font:** iPhone memakai SF Pro, yang lisensinya hanya untuk mockup UI di platform Apple, jadi
+  tidak boleh dipakai di app Windows. Penggantinya **Inter** (SIL OFL), yang proporsi huruf dan
+  angkanya dirancang mirip SF Pro. Font di-embed ke exe dan dimuat lewat DirectWrite dengan sumbu
+  variabel: bobot (`wght`) persis, dan ukuran optik (`opsz`) mengikuti ukuran huruf, seperti
+  SF Pro Text → Display. Jarak huruf memakai rumus dinamis Inter (setara tracking SF).
+- **Ukuran (gaya iOS):**
+
+  | Gaya | Ukuran / bobot | Dipakai untuk |
+  |---|---|---|
+  | Title (Headline) | 17 / 600 | judul lagu, nama penelepon, judul notifikasi |
+  | BodyLarge (Body) | 17 / 400 | artis lagu (abu-abu) |
+  | Subtitle (Subheadline) | 15 / 400 | label kedua, isi notifikasi, label "Timer"/"Stopwatch" |
+  | Label | 15 / 600 | teks status compact ("Mikrofon dimatikan", "Mengisi daya") |
+  | BigTime | 36 / 300 | angka besar timer/stopwatch (tinggi kapital ±26 pt seperti iPhone) |
+  | Counter | 16 / 600 | teks kanan compact ("62%") |
+  | Time | 12 / 500 | waktu progress, nama file shelf |
+  | Body (Footnote) | 13 / 400 | teks kecil di bawah |
+  | Mini | 11 / 600 | angka di lingkaran kecil |
+
+- **Warna:** warna sistem iOS mode gelap (`systemRed` #FF453A, `systemGreen` #30D158,
+  `systemOrange` #FF9F0A, `systemIndigo` #5E5CE6, `secondaryLabel`). Dicek dengan sampel piksel
+  video:
+  - latar tombol X = `secondarySystemFill`;
+  - latar tombol jeda = oranye 18%;
+  - isi bar progress = putih 60% (abu-abu, bukan putih), jalurnya putih ±12%. Bar menjadi putih
+    penuh saat disentuh atau digeser.
+- **Ikon & tombol:**
+  - Kontrol musik besar (ikon jeda ±30 pt).
+  - Banner panggilan punya tombol tolak merah (gagang mendatar) di samping tombol angkat hijau.
+
 ## 7. Yang diterapkan
 
 | Berkas | Perubahan |
@@ -161,4 +193,5 @@ bentuk akhirnya.
 - **Halo abu-abu tipis di sekitar kartu saat menutup.** Pada iPhone ini efek dari latar terang di
   belakang kartu. Shader kita sudah punya bayangan lembut, tetapi efek halo ini tidak ditambah.
 - **Ikon AirPlay di kartu musik.** Windows tidak punya padanan langsung untuk memilih output dari
-  island.
+  island. Logo AirPlay sendiri milik Apple, begitu pula SF Symbols. Ikon island digambar sendiri
+  dengan bentuk yang mirip.

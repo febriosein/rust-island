@@ -1494,6 +1494,7 @@ impl App {
             Action::TimerToggle => self.toggle_timer(now),
             Action::TimerCancel => self.cancel_timer(now),
             Action::TimerRepeat => self.repeat_timer(now),
+            Action::DismissNotification => self.dismiss_alert(now),
             Action::OpenNotification => {
                 if let Some(a) = self.alert.take() {
                     if let AlertKind::Notification { app_id, .. } = a.kind {

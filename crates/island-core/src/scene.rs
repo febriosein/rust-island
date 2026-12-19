@@ -117,7 +117,14 @@ impl Scene {
         }
         let mut kept = Vec::with_capacity(layout.len());
         for node in layout {
-            match old.iter().position(|s| s.node.key == node.key) {
+            // Utamakan node yang masih aktif: setelah `replace`, node lama yang sedang keluar dan node
+            // baru yang sedang menunggu muncul bisa ber-key sama. Node yang keluar hanya dihidupkan lagi
+            // bila tidak ada yang aktif.
+            let found = old
+                .iter()
+                .position(|s| s.node.key == node.key && !s.leaving)
+                .or_else(|| old.iter().position(|s| s.node.key == node.key));
+            match found {
                 Some(i) => {
                     let mut s = old.swap_remove(i);
                     s.retarget(node.frame, morph, now);
@@ -250,6 +257,45 @@ mod tests {
         assert!(mid.x > 10.0 && mid.x < 45.0);
         scene.collect(10.0);
         assert_eq!(scene.placed(10.0)[0].frame, Rect::new(40.0, 30.0, 56.0, 56.0));
+    }
+
+    #[test]
+    fn replace_keeps_old_leaving_and_new_waiting_across_later_syncs() {
+        let m = Motion::default();
+        let mut scene = Scene::new();
+        let old = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let new = Rect::new(100.0, 0.0, 20.0, 20.0);
+        scene.sync(vec![node("ring", old, None)], Spring::RESIZE, 0.0, false, 0.0, &m);
+        scene.collect(5.0);
+        // Ganti aktivitas: isi lama keluar, isi baru (key sama) menunggu 0,5 dtk.
+        scene.sync(vec![node("ring", new, None)], Spring::RESIZE, 0.5, true, 5.0, &m);
+        // Sinkronisasi biasa berikutnya (mis. angka berubah) tidak boleh menghidupkan node lama.
+        scene.sync(
+            vec![node("ring", new, None)],
+            Spring::RESIZE,
+            0.0,
+            false,
+            5.05,
+            &m,
+        );
+        let at = |scene: &Scene, t: f64| -> Vec<(Rect, f32)> {
+            scene.placed(t).iter().map(|p| (p.frame, p.presence)).collect()
+        };
+        assert!(
+            at(&scene, 5.3).iter().all(|(f, _)| *f == old),
+            "selama jeda hanya isi lama (yang memudar) yang tampil: {:?}",
+            at(&scene, 5.3)
+        );
+        assert!(
+            at(&scene, 5.3).iter().all(|(_, p)| *p < 0.2),
+            "isi lama sudah hampir hilang"
+        );
+        scene.collect(10.0);
+        assert_eq!(
+            at(&scene, 10.0),
+            vec![(new, 1.0)],
+            "akhirnya hanya isi baru, di posisi baru"
+        );
     }
 
     #[test]
