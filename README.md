@@ -1,9 +1,10 @@
 # dynamicrust
 
 Island bergaya Dynamic Island iPhone untuk Windows 11, ditulis dengan Rust.
-Rencana lengkap ada di [PLAN.md](PLAN.md), keputusan arsitektur di [docs/adr](docs/adr).
+Panduan pemakaian: [docs/panduan.md](docs/panduan.md). Rencana lengkap ada di [PLAN.md](PLAN.md),
+keputusan arsitektur di [docs/adr](docs/adr), API untuk app & skrip di [docs/api.md](docs/api.md).
 
-Status: **Fase 0–7 selesai** — engine island, Now Playing (Spotify, YouTube di browser, dan app
+Status: **versi 0.9.0 (kandidat rilis), Fase 0–8 selesai** — engine island, Now Playing (Spotify, YouTube di browser, dan app
 lain yang mendukung kontrol media Windows), HUD sistem, multi-aktivitas (timer, stopwatch,
 antrean, swipe), banner notifikasi & panggilan, indikator kamera/mikrofon, Focus, file shelf,
 serta aplikasi Settings, tray icon, autostart, bahasa Indonesia/Inggris, aksesibilitas, dan API
@@ -22,6 +23,19 @@ cargo build --release
 Pil hitam muncul di tengah atas layar utama dan ikon pil kecil muncul di tray. Putar lagu/video →
 island berubah menjadi album art + bar visualizer. Hanya satu island yang bisa berjalan
 sekaligus; menjalankan `island.exe` lagi membuka Settings.
+
+### Paket MSIX (opsional)
+
+Agar terpasang seperti aplikasi biasa (Start, uninstall, autostart resmi, perintah `islandctl` di
+terminal mana pun), jalankan di PowerShell **sebagai Administrator**:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\sign-msix.ps1 -Install
+```
+
+Skrip ini memakai sertifikat pengembangan (self-signed) yang hanya dipercaya di PC ini. Untuk
+membagikan paket ke orang lain, tanda tangani dengan sertifikat code signing resmi
+(`packaging\build-msix.ps1 -Pfx <file> -Publisher "CN=..."`).
 
 | Aksi | Hasil |
 |---|---|
@@ -120,6 +134,13 @@ cargo run --release -p island-settings                    # aplikasi Settings
 
 `DYNAMIC_ISLAND_CONFIG=<path>` memakai file config lain (pengujian). Mode `--demo` memakai config
 bawaan dan tidak menyentuh file maupun registry.
+
+Alat pengujian:
+
+- `powershell -File tools\soak.ps1 -Minutes 1440`: soak test 24 jam (beban API + hot reload),
+  mencatat memori, handle, dan objek GDI/USER ke CSV beserta trennya per jam.
+- `island.exe --fake-media --stats` dengan `ISLAND_PROFILE_STARTUP=1`: waktu tiap tahap startup.
+- `island.exe --crash-test panic|seh`: menguji crash log (`%LOCALAPPDATA%\DynamicIsland\crashes`).
 
 Privasi:
 

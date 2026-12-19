@@ -13,6 +13,34 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+/// Milidetik sejak proses ini dibuat (untuk mengukur waktu startup).
+pub fn ms_since_process_start() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut created, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    let ticks = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64;
+    unsafe {
+        if GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+        .is_err()
+        {
+            return 0.0;
+        }
+        (ticks(GetSystemTimeAsFileTime()) - ticks(created)) / 10_000.0
+    }
+}
+
 /// Region Windows (Pengaturan → Waktu & bahasa → Region), mis. "ID".
 pub fn home_region() -> String {
     let mut buf = [0u16; 16];
@@ -186,6 +214,55 @@ pub fn open_settings(config: Option<&Path>) {
             }
         }
     }
+}
+
+/// Nama keluarga paket bila island berjalan sebagai MSIX (punya package identity).
+pub fn package_family() -> Option<String> {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+    let mut len = 0u32;
+    unsafe {
+        if GetCurrentPackageFamilyName(&mut len, None) != ERROR_INSUFFICIENT_BUFFER {
+            return None; // APPMODEL_ERROR_NO_PACKAGE: exe biasa
+        }
+        let mut buf = vec![0u16; len as usize];
+        if GetCurrentPackageFamilyName(&mut len, Some(windows::core::PWSTR(buf.as_mut_ptr())))
+            != ERROR_SUCCESS
+        {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]))
+    }
+}
+
+/// Autostart versi MSIX (StartupTask "IslandStartup" di manifest). Dijalankan di thread latar
+/// karena memakai API async WinRT. Bila pengguna mematikannya dari Pengaturan Windows → Startup,
+/// Windows tidak mengizinkan app menyalakannya lagi; hal itu dicatat di log.
+pub fn sync_startup_task(enabled: bool) {
+    std::thread::spawn(move || {
+        use windows::ApplicationModel::{StartupTask, StartupTaskState};
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        let result = (|| -> windows::core::Result<()> {
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+            let task = StartupTask::GetAsync(&HSTRING::from("IslandStartup"))?.join()?;
+            match (enabled, task.State()?) {
+                (true, StartupTaskState::Disabled) => {
+                    let state = task.RequestEnableAsync()?.join()?;
+                    if state != StartupTaskState::Enabled {
+                        eprintln!(
+                            "[autostart] Windows menolak: {state:?} (aktifkan di Pengaturan → Aplikasi → Startup)"
+                        );
+                    }
+                }
+                (false, StartupTaskState::Enabled) => task.Disable()?,
+                _ => {}
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            eprintln!("[autostart] StartupTask gagal: {e}");
+        }
+    });
 }
 
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

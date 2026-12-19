@@ -7,6 +7,7 @@
 mod app;
 mod args;
 mod config_watch;
+mod crash;
 mod demo;
 mod dragdrop;
 mod ipc_server;
@@ -148,16 +149,18 @@ fn apply_config(
     apply_accessibility(app, renderer);
     dragdrop::set_enabled(app.config.shelf.enabled);
     API_ENABLED.store(app.config.api.enabled, std::sync::atomic::Ordering::Relaxed);
-    if real
-        && let Ok(exe) = std::env::current_exe()
-        && let Err(e) = system::sync_autostart(
-            system::RUN_KEY,
-            system::RUN_VALUE,
-            app.config.general.autostart,
-            &exe,
-        )
-    {
-        eprintln!("[autostart] gagal: {e}");
+    if real && let Ok(exe) = std::env::current_exe() {
+        let autostart = app.config.general.autostart;
+        // MSIX: StartupTask resmi; entri Run versi portable (bila ada) dihapus agar tidak dobel.
+        let packaged = system::package_family().is_some();
+        if packaged {
+            system::sync_startup_task(autostart);
+        }
+        if let Err(e) =
+            system::sync_autostart(system::RUN_KEY, system::RUN_VALUE, autostart && !packaged, &exe)
+        {
+            eprintln!("[autostart] gagal: {e}");
+        }
     }
     if let Some(t) = tray {
         t.refresh(TRAY_TIP);
@@ -240,6 +243,7 @@ fn pump_messages() -> bool {
 
 fn main() -> Result<()> {
     system::setup_output();
+    crash::install();
     let args = Args::parse()?;
 
     // Satu instance saja; menjalankan island lagi membuka Settings milik yang sudah berjalan.
@@ -259,8 +263,17 @@ fn main() -> Result<()> {
     window::init_dpi_awareness();
 
     let clock = Clock::new(args.slowmo);
+    let profile = args.stats && std::env::var_os("ISLAND_PROFILE_STARTUP").is_some();
+    let stage = |name: &str| {
+        if profile {
+            println!("[startup] {name}: {:.0} ms", system::ms_since_process_start());
+        }
+    };
+    stage("main");
     let mut windows = IslandWindows::create()?;
+    stage("jendela");
     let mut renderer = Renderer::new(windows.visual, windows.size(), windows.scale(), true)?;
+    stage("renderer");
     let mut app = App::new(Motion {
         reduced: window::reduced_motion(),
     });
@@ -326,6 +339,7 @@ fn main() -> Result<()> {
             }
         })
     });
+    stage("config+tray+api");
     let audio = AudioLevels::spawn();
 
     // Fase 5: notifikasi, indikator privasi, Focus.
@@ -339,6 +353,14 @@ fn main() -> Result<()> {
         tray.as_mut(),
         clock.now(),
     );
+    // Crash sebelumnya → beri tahu sekali (log + minidump di %LOCALAPPDATA%\DynamicIsland\crashes).
+    if real && let Some(log) = crash::take_unseen() {
+        eprintln!("[crash] island sempat berhenti tak terduga: {}", log.display());
+        startup_problems.push(i18n::s().crashed.to_string());
+    }
+    if let Some(kind) = &args.crash_test {
+        crash::test(kind);
+    }
     // Mode dev (fake-media) sering berjalan berdampingan dengan island asli: hotkey bentrok
     // hanya dicatat, tidak ditampilkan.
     if real {
@@ -375,6 +397,7 @@ fn main() -> Result<()> {
     });
     let (thumb_tx, thumb_rx) = mpsc::channel::<(u64, Artwork)>();
     let _ = THUMBNAILS.set((thumb_tx, wake));
+    stage("provider");
     let mut shelf = match dragdrop::Shelf::register(windows.hit_hwnd()) {
         Ok(s) => Some(s),
         Err(e) => {
@@ -706,6 +729,12 @@ fn main() -> Result<()> {
             if first_frame {
                 windows.set_visible(true);
                 first_frame = false;
+                if args.stats || args.demo {
+                    println!(
+                        "[startup] frame pertama {:.0} ms sejak proses dibuat",
+                        system::ms_since_process_start()
+                    );
+                }
             }
             windows.set_visible(!app.fully_hidden(t));
 

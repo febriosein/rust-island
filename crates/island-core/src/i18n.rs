@@ -71,6 +71,7 @@ pub struct Strings {
     pub start_with_windows: &'static str,
     pub quit: &'static str,
     pub config_error: &'static str,
+    pub crashed: &'static str,
 }
 
 const ID: Strings = Strings {
@@ -118,6 +119,7 @@ const ID: Strings = Strings {
     start_with_windows: "Mulai bersama Windows",
     quit: "Keluar",
     config_error: "Config tidak valid",
+    crashed: "Island sempat berhenti tak terduga",
 };
 
 const EN: Strings = Strings {
@@ -165,6 +167,7 @@ const EN: Strings = Strings {
     start_with_windows: "Start with Windows",
     quit: "Quit",
     config_error: "Invalid config",
+    crashed: "The island quit unexpectedly",
 };
 
 /// Teks tetap dalam bahasa aktif.

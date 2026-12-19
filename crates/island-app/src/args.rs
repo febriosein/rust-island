@@ -15,6 +15,8 @@ pub struct Args {
     pub exit_after: Option<f64>,
     /// Jangan baca notifikasi Windows sama sekali.
     pub no_notifications: bool,
+    /// Pengembangan: picu crash (`panic` / `seh`) untuk menguji crash log.
+    pub crash_test: Option<String>,
 }
 
 const USAGE: &str = "\
@@ -47,6 +49,7 @@ impl Args {
                 "--slowmo" => args.slowmo = value()?.parse::<f64>()?.clamp(0.02, 4.0),
                 "--exit-after" => args.exit_after = Some(value()?.parse()?),
                 "--no-notifications" => args.no_notifications = true,
+                "--crash-test" => args.crash_test = Some(value()?),
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);

@@ -1,7 +1,7 @@
 # Plan Proyek: Dynamic Island untuk Windows (Rust)
 
 > Status: **v1.1** · Dibuat: 19 Desember 2026 · Nama kerja: `dynamicrust`
-> · **Fase 0–7 selesai** (lihat hasil di [Roadmap](#8-roadmap-per-fase) dan `docs/adr/`)
+> · **Fase 0–8 selesai — versi 0.9.0 (kandidat rilis)** (lihat hasil di [Roadmap](#8-roadmap-per-fase) dan `docs/adr/`)
 >
 > Tujuan: membuat "island" bergaya Dynamic Island iPhone untuk Windows 11, ditulis 100% dengan Rust,
 > dengan fitur selengkap mungkin dan animasi yang sama halusnya dengan iPhone.
@@ -726,6 +726,18 @@ Server named pipe, protokol berversi, `island-sdk` + CLI, contoh PowerShell/Pyth
 
 Tuning fidelitas animasi vs rekaman iPhone, perf pass (PresentMon/WPA), soak test 24 jam (kebocoran
 memori), penanganan crash, paket MSIX + signing, dokumentasi pengguna, rilis v1.0.
+
+**✅ Hasil Fase 8 (19 Des 2026)** — detail di [ADR 0013](docs/adr/0013-polish-rilis.md):
+
+| Bagian | Status |
+|---|---|
+| Crash log (panic + backtrace, exception native + minidump), pemberitahuan sekali saat startup | ✅ teruji |
+| Perf pass: RAM 41–49 MB (Task Manager), startup 103–138 ms, CPU 0,47%, frame drop ≤ 0,1% (jeda dari luar proses) | ✅ |
+| Soak test (`tools/soak.ps1`) | ✅ 12 menit: GDI/USER/handle stabil, private 76–81 MB naik-turun (belum bisa disimpulkan); 24 jam dijalankan pengguna |
+| Paket MSIX: manifest, build & sign script, StartupTask, alias `islandctl` | ✅ paket dibuat; install oleh pengguna |
+| Panduan pengguna (`docs/panduan.md`) | ✅ |
+| Fidelitas animasi vs rekaman iPhone | ⏸ butuh rekaman iPhone sebagai acuan |
+| Rilis v1.0 | ⏸ versi 0.9.0; 1.0 setelah uji nyata pengguna |
 
 ---
 

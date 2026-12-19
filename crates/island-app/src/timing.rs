@@ -96,6 +96,9 @@ pub struct FrameStats {
     worst_ms: f64,
     /// Waktu (jam nyata) frame terburuk, untuk mencari penyebabnya.
     worst_at: f64,
+    /// Waktu CPU frame sebelum jeda terburuk (besar = kerja island sendiri; kecil = sistem/GPU).
+    worst_prev_cpu: f64,
+    last_cpu: f64,
     cpu_ms_total: f64,
 }
 
@@ -108,6 +111,8 @@ impl FrameStats {
             missed: 0,
             worst_ms: 0.0,
             worst_at: 0.0,
+            worst_prev_cpu: 0.0,
+            last_cpu: 0.0,
             cpu_ms_total: 0.0,
         }
     }
@@ -124,6 +129,7 @@ impl FrameStats {
                 if ms > self.worst_ms {
                     self.worst_ms = ms;
                     self.worst_at = real_start;
+                    self.worst_prev_cpu = self.last_cpu;
                 }
                 if ms > self.period * 1000.0 * 1.5 {
                     self.missed += 1;
@@ -131,6 +137,7 @@ impl FrameStats {
             }
             self.frames += 1;
             self.cpu_ms_total += cpu_ms;
+            self.last_cpu = cpu_ms;
             self.last = Some(real_start);
         } else {
             self.last = None;
@@ -139,11 +146,12 @@ impl FrameStats {
 
     pub fn summary(&self) {
         println!(
-            "[stats] {} frame animasi, {} terlewat, interval terburuk {:.2} ms (t={:.2}), CPU render rata2 {:.2} ms (refresh {:.0} Hz)",
+            "[stats] {} frame animasi, {} terlewat, interval terburuk {:.2} ms (t={:.2}, CPU frame sebelumnya {:.2} ms), CPU render rata2 {:.2} ms (refresh {:.0} Hz)",
             self.frames,
             self.missed,
             self.worst_ms,
             self.worst_at,
+            self.worst_prev_cpu,
             self.cpu_ms_total / self.frames.max(1) as f64,
             1.0 / self.period
         );
