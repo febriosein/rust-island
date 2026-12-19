@@ -10,6 +10,7 @@
 - Alert adalah presentasi sementara `Presentation::Alert(AlertSize)` dengan tinggi 40 DIP dan
   lebar Small 176 / Medium 250 / Large 310. Masuk dengan spring sedikit memantul
   (`response 0.42, damping 0.7`), lalu kembali ke presentasi sebelumnya.
+  *(Diperbarui ADR 0014: ukuran 192/260/328 × 37 dan spring island yang sama dengan compact.)*
 - Alert **tidak menyela** saat island expanded (pengguna sedang berinteraksi) atau saat ada
   app fullscreen. Klik pada alert = tutup alert.
 - Alert sejenis (mis. volume yang terus diubah) **diperbarui di tempat** dan diperpanjang;

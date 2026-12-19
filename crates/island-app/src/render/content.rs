@@ -509,11 +509,11 @@ impl ContentCache {
                 Content::Progress { value, tint } => {
                     let hovered = f.hovered == Some(p.node.key);
                     let thick = if f.scrubbing {
-                        9.0
+                        10.0
                     } else if hovered {
-                        7.0
+                        8.0
                     } else {
-                        5.0
+                        6.5
                     };
                     let y = frame.center_y() - thick / 2.0;
                     let track = Rect::new(frame.x, y, frame.w, thick);

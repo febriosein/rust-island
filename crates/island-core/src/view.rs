@@ -298,17 +298,22 @@ fn compact(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
     }
     match (kind, vm.media, vm.stopwatch) {
         (ActivityKind::Media, Some(m), _) => vec![
-            artwork(m, Rect::new(r.x + 6.0, r.y + 5.0, 24.0, 24.0), ART_CORNER, vm),
+            artwork(
+                m,
+                Rect::new(r.x + 7.0, r.center_y() - 12.0, 24.0, 24.0),
+                ART_CORNER,
+                vm,
+            ),
             bars(
                 vm,
-                Rect::new(r.right() - 14.0 - BARS_W, r.y + 9.0, BARS_W, 16.0),
+                Rect::new(r.right() - 14.0 - BARS_W, r.center_y() - 8.0, BARS_W, 16.0),
                 m.is_playing(),
             ),
         ],
         (ActivityKind::Stopwatch, _, Some(sw)) => vec![
             Node::new(
                 Key::of("sw-icon"),
-                Rect::new(r.x + 10.0, r.y + 7.0, 20.0, 20.0),
+                Rect::new(r.x + 10.0, r.center_y() - 10.0, 20.0, 20.0),
                 Content::Glyph {
                     glyph: Glyph::Stopwatch,
                     color: Color::ORANGE,
@@ -404,11 +409,13 @@ fn expanded(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
 }
 
 fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
-    let pad = 20.0;
+    // Proporsi diukur dari kartu musik iPhone (372×196 pt): padding 21, artwork 66, judul+artis
+    // rata tengah terhadap artwork, progress di y 116, kontrol di 36 pt dari bawah, jarak 72.
+    let pad = 21.0;
     let track = m.track_key();
-    let art = Rect::new(r.x + pad, r.y + pad, 56.0, 56.0);
-    let bars_rect = Rect::new(r.right() - pad - BARS_W, r.y + pad + 4.0, BARS_W, 18.0);
-    let text_x = art.right() + 14.0;
+    let art = Rect::new(r.x + pad, r.y + pad, 66.0, 66.0);
+    let bars_rect = Rect::new(r.right() - pad - BARS_W, art.center_y() - 20.0, BARS_W, 18.0);
+    let text_x = art.right() + 16.0;
     let text_w = bars_rect.x - 12.0 - text_x;
 
     let mut nodes = vec![
@@ -416,7 +423,7 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
         bars(vm, bars_rect, m.is_playing()),
         text(
             ("title", track),
-            Rect::new(text_x, r.y + pad + 6.0, text_w, 22.0),
+            Rect::new(text_x, art.center_y() - 22.0, text_w, 22.0),
             m.title.clone(),
             TextStyle::Title,
             Color::WHITE,
@@ -425,7 +432,7 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
         .marquee(),
         text(
             ("artist", track),
-            Rect::new(text_x, r.y + pad + 30.0, text_w, 20.0),
+            Rect::new(text_x, art.center_y() + 1.0, text_w, 20.0),
             if m.artist.is_empty() {
                 m.app_name.clone()
             } else {
@@ -438,14 +445,14 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
     ];
 
     // Baris progress (disembunyikan untuk siaran langsung tanpa durasi).
-    let row_y = art.bottom() + 16.0;
+    let row_y = r.y + 108.0;
     if m.duration > 0.0 {
         let pos = vm
             .scrub
             .map_or_else(|| m.position_at(vm.now_unix), |s| s as f64 * m.duration);
-        let time_w = 48.0;
-        let bar_x = r.x + pad + time_w + 6.0;
-        let bar_w = r.w - 2.0 * (pad + time_w + 6.0);
+        let time_w = 40.0;
+        let bar_x = r.x + pad + time_w + 4.0;
+        let bar_w = r.w - 2.0 * (pad + time_w + 4.0);
         nodes.push(text(
             "elapsed",
             Rect::new(r.x + pad, row_y, time_w, 16.0),
@@ -476,7 +483,7 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
     }
 
     // Kontrol.
-    let cy = r.bottom() - pad - 18.0;
+    let cy = r.bottom() - 36.0;
     let cx = r.center_x();
     let button = |key: &'static str, glyph: Glyph, x: f32, size: f32, enabled: bool, action: Action| {
         Node::new(
@@ -493,8 +500,8 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
     nodes.push(button(
         "prev",
         Glyph::Previous,
-        cx - 76.0,
-        38.0,
+        cx - 72.0,
+        54.0,
         m.can_previous,
         Action::MediaPrevious,
     ));
@@ -503,66 +510,105 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
         "toggle",
         glyph,
         cx,
-        46.0,
+        60.0,
         m.can_toggle,
         Action::MediaToggle,
     ));
     nodes.push(button(
         "next",
         Glyph::Next,
-        cx + 76.0,
-        38.0,
+        cx + 72.0,
+        54.0,
         m.can_next,
         Action::MediaNext,
     ));
     nodes
 }
 
-fn stopwatch_expanded(sw: StopwatchView, r: Rect) -> Vec<Node> {
-    let pad = 22.0;
-    let cy = r.y + r.h / 2.0 + 2.0;
-    let size = 50.0;
-    let stop_x = r.right() - pad - size;
-    let toggle_x = stop_x - 12.0 - size;
-    let toggle_glyph = if sw.running { Glyph::Pause } else { Glyph::Play };
+/// Banner timer/stopwatch gaya iPhone (kapsul 372×80): dua tombol bulat di kiri, label kecil +
+/// angka besar di kanan (seperti Live Activity Timer di iPhone).
+#[allow(clippy::too_many_arguments)]
+fn clock_banner(
+    r: Rect,
+    key: &'static str,
+    label: &str,
+    label_color: Color,
+    time: String,
+    time_color: Color,
+    left: (Glyph, Color, Color, Action),
+    right: (Glyph, Color, Color, Action),
+) -> Vec<Node> {
+    let pad = 14.0;
+    let size = 48.0;
+    let cy = r.center_y();
+    let button = |slot: &'static str, (glyph, color, bg, action): (Glyph, Color, Color, Action), x: f32| {
+        Node::new(
+            Key::of((key, slot, glyph as u8)),
+            Rect::new(x, cy - size / 2.0, size, size),
+            Content::Glyph {
+                glyph,
+                color,
+                background: Some(bg),
+            },
+        )
+        .action(Some(action))
+    };
+    // Lebar angka BigTime (tabular): ±23 DIP per digit, ±11 per pemisah.
+    let digits = time.chars().filter(|c| c.is_ascii_digit()).count() as f32;
+    let seps = time.chars().count() as f32 - digits;
+    let time_w = (digits * 23.0 + seps * 11.0 + 4.0).min(r.w - 2.0 * (pad + size) - 30.0);
+    let time_x = r.right() - 20.0 - time_w;
+    let first = r.x + pad;
     vec![
+        button("left", left, first),
+        button("right", right, first + size + 10.0),
         text(
-            "sw-label",
-            Rect::new(r.x + pad, r.y + 18.0, 200.0, 18.0),
-            i18n::s().stopwatch.into(),
+            (key, "label", label_color.r.to_bits()),
+            Rect::new(
+                first + 2.0 * size + 20.0,
+                cy - 4.0,
+                (time_x - 8.0 - (first + 2.0 * size + 20.0)).max(10.0),
+                22.0,
+            ),
+            label.to_string(),
             TextStyle::Label,
-            Color::DIM,
-            Align::Leading,
+            label_color,
+            Align::Trailing,
         ),
         text(
-            "sw-big",
-            Rect::new(r.x + pad, r.y + 38.0, toggle_x - r.x - pad, 58.0),
-            format::stopwatch(sw.elapsed),
+            (key, "time"),
+            Rect::new(time_x, cy - 28.0, time_w, 56.0),
+            time,
             TextStyle::BigTime,
-            Color::WHITE,
-            Align::Leading,
+            time_color,
+            Align::Trailing,
         ),
-        Node::new(
-            Key::of(("sw-toggle", toggle_glyph as u8)),
-            Rect::new(toggle_x, cy - size / 2.0, size, size),
-            Content::Glyph {
-                glyph: toggle_glyph,
-                color: Color::ORANGE,
-                background: Some(Color::ORANGE.with_alpha(0.22)),
-            },
-        )
-        .action(Some(Action::StopwatchToggle)),
-        Node::new(
-            Key::of("sw-stop"),
-            Rect::new(stop_x, cy - size / 2.0, size, size),
-            Content::Glyph {
-                glyph: Glyph::Stop,
-                color: Color::RED,
-                background: Some(Color::RED.with_alpha(0.22)),
-            },
-        )
-        .action(Some(Action::StopwatchStop)),
     ]
+}
+
+fn stopwatch_expanded(sw: StopwatchView, r: Rect) -> Vec<Node> {
+    let toggle = if sw.running { Glyph::Pause } else { Glyph::Play };
+    let gray = Color::new(0.55, 0.55, 0.58, 1.0);
+    clock_banner(
+        r,
+        "sw",
+        i18n::s().stopwatch,
+        Color::DIM,
+        format::stopwatch(sw.elapsed),
+        Color::WHITE,
+        (
+            toggle,
+            Color::ORANGE,
+            Color::ORANGE.with_alpha(0.22),
+            Action::StopwatchToggle,
+        ),
+        (
+            Glyph::Close,
+            Color::WHITE,
+            gray.with_alpha(0.35),
+            Action::StopwatchStop,
+        ),
+    )
 }
 
 /// Jeda sebelum gembok terbuka pada alert unlock (ala Face ID).
@@ -573,7 +619,7 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
     let icon = |glyph: Glyph, color: Color| {
         Node::new(
             Key::of(("alert-icon", glyph as u8)),
-            Rect::new(r.x + 13.0, r.y + 10.0, 20.0, 20.0),
+            Rect::new(r.x + 14.0, r.center_y() - 10.0, 20.0, 20.0),
             Content::Glyph {
                 glyph,
                 color,
@@ -608,7 +654,12 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
     let level_bar = |value: f32| {
         Node::new(
             Key::of("alert-level"),
-            Rect::new(label_x, r.y + 12.0, r.right() - pad - 46.0 - 8.0 - label_x, 16.0),
+            Rect::new(
+                label_x,
+                r.center_y() - 8.0,
+                r.right() - pad - 46.0 - 8.0 - label_x,
+                16.0,
+            ),
             Content::Progress {
                 value,
                 tint: Color::WHITE,
@@ -654,22 +705,28 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
             level_bar(*level),
             trailing("alert-value", percent(*level), Color::DIM, 46.0),
         ],
-        AlertKind::Mic { muted } => {
-            let (glyph, color, s) = if *muted {
-                (Glyph::MicOff, Color::RED, i18n::s().mic_muted)
-            } else {
-                (Glyph::Mic, Color::WHITE, i18n::s().mic_on)
-            };
+        // Gaya "Silent" iPhone: lencana kapsul merah berisi ikon putih + teks status merah.
+        AlertKind::Mic { muted: true } => {
+            // Ukuran lencana iPhone ±53×23 pt, 9 pt dari tepi kiri.
+            let badge = Rect::new(r.x + 9.0, r.center_y() - 12.0, 52.0, 24.0);
             vec![
-                icon(glyph, color),
-                label(
-                    &|| Key::of(("alert-label", *muted)),
-                    s.into(),
-                    Color::WHITE,
-                    r.right() - pad,
+                Node::new(Key::of("alert-badge"), badge, Content::Pill { color: Color::RED }),
+                Node::new(
+                    Key::of(("alert-icon", Glyph::MicOff as u8)),
+                    Rect::new(badge.center_x() - 9.0, badge.center_y() - 9.0, 18.0, 18.0),
+                    Content::Glyph {
+                        glyph: Glyph::MicOff,
+                        color: Color::WHITE,
+                        background: None,
+                    },
                 ),
+                trailing("alert-status", i18n::s().mic_muted.into(), Color::RED, r.w - 84.0),
             ]
         }
+        AlertKind::Mic { muted: false } => vec![
+            icon(Glyph::Mic, Color::WHITE),
+            trailing("alert-status", i18n::s().mic_on.into(), Color::WHITE, r.w - 70.0),
+        ],
         AlertKind::OutputDevice { name, headphones } => {
             let (glyph, status) = if *headphones {
                 (Glyph::Headphones, i18n::s().device_connected)
@@ -694,13 +751,15 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
             } else {
                 (Color::WHITE, i18n::s().not_charging)
             };
+            // iPhone: "Charging" putih di kiri (tanpa ikon), persen + baterai hijau di kanan.
             let mut nodes = vec![
-                icon(Glyph::Bolt, if *charging { Color::GREEN } else { Color::DIM }),
-                label(
-                    &|| Key::of(("alert-label", *charging)),
+                text(
+                    ("alert-label", *charging),
+                    Rect::new(r.x + pad + 4.0, r.y, r.w - 2.0 * pad - 4.0 - 84.0, r.h),
                     s.into(),
+                    TextStyle::Label,
                     Color::WHITE,
-                    r.right() - pad - 80.0,
+                    Align::Leading,
                 ),
                 battery(level, color),
             ];
@@ -855,7 +914,7 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
             ..
         } => {
             let mut nodes = Vec::new();
-            let frame = Rect::new(r.x + 13.0, r.y + 10.0, 20.0, 20.0);
+            let frame = Rect::new(r.x + 14.0, r.center_y() - 10.0, 20.0, 20.0);
             match (image, glyph) {
                 (Some(id), _) => nodes.push(Node::new(
                     Key::of("alert-icon"),
@@ -888,20 +947,20 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
                 r.right() - pad,
             ),
         ],
+        // iPhone: bulan berwarna di kiri, status singkat ("On") berwarna sama di kanan.
         AlertKind::Focus { active } => {
             let (color, s) = if *active {
-                (Color::new(0.62, 0.55, 1.0, 1.0), i18n::s().focus_on)
+                (Color::new(0.37, 0.36, 0.90, 1.0), i18n::s().on)
             } else {
-                (Color::DIM, i18n::s().focus_off)
+                (Color::DIM, i18n::s().off)
             };
+            let mut status = s.to_string();
+            if let Some(first) = status.get(..1) {
+                status = first.to_uppercase() + &status[1..];
+            }
             vec![
                 icon(Glyph::Moon, color),
-                label(
-                    &|| Key::of(("alert-focus", *active)),
-                    s.into(),
-                    Color::WHITE,
-                    r.right() - pad,
-                ),
+                trailing("alert-focus", status, color, r.w - 70.0),
             ]
         }
     }
@@ -922,7 +981,11 @@ fn ring(key: &'static str, frame: Rect, t: TimerView) -> Node {
 fn timer_compact(t: TimerView, r: Rect) -> Vec<Node> {
     let color = if t.ringing { Color::RED } else { Color::ORANGE };
     vec![
-        ring("timer-ring", Rect::new(r.x + 9.0, r.y + 7.0, 20.0, 20.0), t),
+        ring(
+            "timer-ring",
+            Rect::new(r.x + 9.0, r.center_y() - 10.0, 20.0, 20.0),
+            t,
+        ),
         text(
             "timer-time",
             Rect::new(r.right() - 14.0 - 96.0, r.y, 96.0, r.h),
@@ -935,85 +998,48 @@ fn timer_compact(t: TimerView, r: Rect) -> Vec<Node> {
 }
 
 fn timer_expanded(t: TimerView, r: Rect) -> Vec<Node> {
-    let pad = 22.0;
-    let cy = r.y + r.h / 2.0 + 2.0;
-    let size = 50.0;
-    let right_x = r.right() - pad - size;
-    let left_x = right_x - 12.0 - size;
-    let (label, label_color) = if t.ringing {
-        (i18n::s().timer_done, Color::RED)
-    } else {
-        (i18n::s().timer, Color::DIM)
-    };
-    let button = |key: &'static str, glyph: Glyph, x: f32, color: Color, bg: Color, action: Action| {
-        Node::new(
-            Key::of((key, glyph as u8)),
-            Rect::new(x, cy - size / 2.0, size, size),
-            Content::Glyph {
-                glyph,
-                color,
-                background: Some(bg),
-            },
-        )
-        .action(Some(action))
-    };
-    let mut nodes = vec![
-        text(
-            ("timer-label", t.ringing),
-            Rect::new(r.x + pad, r.y + 18.0, 200.0, 18.0),
-            label.into(),
-            TextStyle::Label,
-            label_color,
-            Align::Leading,
-        ),
-        text(
-            "timer-big",
-            Rect::new(r.x + pad, r.y + 38.0, left_x - r.x - pad, 58.0),
-            format::clock(t.remaining.ceil()),
-            TextStyle::BigTime,
-            Color::WHITE,
-            Align::Leading,
-        ),
-    ];
     let gray = Color::new(0.55, 0.55, 0.58, 1.0);
-    if t.ringing {
+    let close = (
+        Glyph::Close,
+        Color::WHITE,
+        gray.with_alpha(0.35),
+        Action::TimerCancel,
+    );
+    let (label, color, left) = if t.ringing {
         // Ulangi (oranye) + hentikan (abu-abu), seperti alarm timer iPhone.
-        nodes.push(button(
-            "timer-left",
-            Glyph::Repeat,
-            left_x,
-            Color::ORANGE,
-            Color::ORANGE.with_alpha(0.22),
-            Action::TimerRepeat,
-        ));
-        nodes.push(button(
-            "timer-right",
-            Glyph::Close,
-            right_x,
-            Color::WHITE,
-            gray.with_alpha(0.35),
-            Action::TimerCancel,
-        ));
+        (
+            i18n::s().timer_done,
+            Color::RED,
+            (
+                Glyph::Repeat,
+                Color::ORANGE,
+                Color::ORANGE.with_alpha(0.22),
+                Action::TimerRepeat,
+            ),
+        )
     } else {
         let glyph = if t.running { Glyph::Pause } else { Glyph::Play };
-        nodes.push(button(
-            "timer-left",
-            glyph,
-            left_x,
+        (
+            i18n::s().timer,
             Color::ORANGE,
-            Color::ORANGE.with_alpha(0.22),
-            Action::TimerToggle,
-        ));
-        nodes.push(button(
-            "timer-right",
-            Glyph::Close,
-            right_x,
-            Color::WHITE,
-            gray.with_alpha(0.35),
-            Action::TimerCancel,
-        ));
-    }
-    nodes
+            (
+                glyph,
+                Color::ORANGE,
+                Color::ORANGE.with_alpha(0.22),
+                Action::TimerToggle,
+            ),
+        )
+    };
+    clock_banner(
+        r,
+        "timer",
+        label,
+        color,
+        format::clock(t.remaining.ceil()),
+        color,
+        left,
+        close,
+    )
 }
 
 fn notification_nodes(
@@ -1025,8 +1051,9 @@ fn notification_nodes(
     icon: Option<u64>,
     call: bool,
 ) -> Vec<Node> {
-    let pad = 14.0;
-    let art = Rect::new(r.x + pad, r.y + 14.0, 48.0, 48.0);
+    // Banner iPhone: avatar ±48 pt di tengah vertikal, label abu-abu kecil, nama besar putih.
+    let pad = 15.0;
+    let art = Rect::new(r.x + pad, r.center_y() - 24.0, 48.0, 48.0);
     let x = art.right() + 12.0;
     let mut nodes = Vec::new();
     if call {
@@ -1040,7 +1067,7 @@ fn notification_nodes(
                 background: Some(Color::GREEN.with_alpha(0.2)),
             },
         ));
-        let button = Rect::new(r.right() - pad - 46.0, r.center_y() - 23.0, 46.0, 46.0);
+        let button = Rect::new(r.right() - pad - 50.0, r.center_y() - 25.0, 50.0, 50.0);
         nodes.push(
             Node::new(
                 Key::of(("notif-answer", id)),
@@ -1056,15 +1083,15 @@ fn notification_nodes(
         let w = button.x - 10.0 - x;
         nodes.push(text(
             ("notif-app", id),
-            Rect::new(x, r.y + 14.0, w, 16.0),
+            Rect::new(x, r.y + 17.0, w, 18.0),
             i18n::call_from(app),
-            TextStyle::Time,
+            TextStyle::Subtitle,
             Color::DIM,
             Align::Leading,
         ));
         nodes.push(text(
             ("notif-title", id),
-            Rect::new(x, r.y + 32.0, w, 24.0),
+            Rect::new(x, r.y + 37.0, w, 24.0),
             title.to_string(),
             TextStyle::Title,
             Color::WHITE,
@@ -1094,7 +1121,7 @@ fn notification_nodes(
     let w = r.right() - pad - x;
     nodes.push(text(
         ("notif-app", id),
-        Rect::new(x, r.y + 12.0, w, 16.0),
+        Rect::new(x, r.y + 10.0, w, 16.0),
         app.to_string(),
         TextStyle::Time,
         Color::DIM,
@@ -1102,18 +1129,18 @@ fn notification_nodes(
     ));
     nodes.push(text(
         ("notif-title", id),
-        Rect::new(x, r.y + 28.0, w, 18.0),
+        Rect::new(x, r.y + 26.0, w, 22.0),
         title.to_string(),
-        TextStyle::Label,
+        TextStyle::Title,
         Color::WHITE,
         Align::Leading,
     ));
     if !body.is_empty() {
         nodes.push(text(
             ("notif-body", id),
-            Rect::new(x, r.y + 46.0, w, 18.0),
+            Rect::new(x, r.y + 48.0, w, 19.0),
             body.to_string(),
-            TextStyle::Body,
+            TextStyle::Subtitle,
             Color::new(1.0, 1.0, 1.0, 0.75),
             Align::Leading,
         ));
@@ -1129,7 +1156,7 @@ fn shelf_compact(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
     vec![
         Node::new(
             Key::of("shelf-icon"),
-            Rect::new(r.x + 10.0, r.y + 7.0, 20.0, 20.0),
+            Rect::new(r.x + 10.0, r.center_y() - 10.0, 20.0, 20.0),
             Content::Glyph {
                 glyph: Glyph::Tray,
                 color: Color::WHITE,
@@ -1348,7 +1375,7 @@ fn external_compact(e: &ExternalView, r: Rect) -> Vec<Node> {
     let mut nodes = slot_nodes(
         ("x-cl", h),
         &e.compact_leading,
-        Rect::new(r.x + 8.0, r.y + 6.0, 22.0, 22.0),
+        Rect::new(r.x + 8.0, r.center_y() - 11.0, 22.0, 22.0),
         Rect::new(r.x + 12.0, r.y, 70.0, r.h),
         TextStyle::Label,
         Align::Leading,
@@ -1357,7 +1384,7 @@ fn external_compact(e: &ExternalView, r: Rect) -> Vec<Node> {
     nodes.extend(slot_nodes(
         ("x-ct", h),
         &e.compact_trailing,
-        Rect::new(r.right() - 12.0 - 22.0, r.y + 6.0, 22.0, 22.0),
+        Rect::new(r.right() - 12.0 - 22.0, r.center_y() - 11.0, 22.0, 22.0),
         Rect::new(r.right() - 14.0 - 120.0, r.y, 120.0, r.h),
         TextStyle::Counter,
         Align::Trailing,

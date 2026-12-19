@@ -18,14 +18,20 @@ impl Spring {
         Self { response, damping }
     }
 
-    /// Membuka island: sedikit memantul.
-    pub const EXPAND: Spring = Spring::new(0.50, 0.78);
-    /// Menutup island: lebih cepat, hampir tanpa pantulan.
-    pub const COLLAPSE: Spring = Spring::new(0.42, 0.90);
-    /// Ganti ukuran compact / ganti konten.
-    pub const RESIZE: Spring = Spring::new(0.38, 0.82);
+    // Nilai di bawah diukur dari rekaman Dynamic Island iPhone 14 Pro (60 fps, ukuran per
+    // frame + fitting spring; lihat docs/analisis-dynamic-island.md).
+
+    /// Membuka island karena diklik/ditekan: sangat cepat (iPhone: penuh dalam ±0,2 dtk).
+    pub const EXPAND: Spring = Spring::new(0.32, 0.80);
+    /// Kartu terbuka menutup: hampir tanpa pantulan (iPhone: 0,62 / 0,86).
+    pub const COLLAPSE: Spring = Spring::new(0.62, 0.86);
+    /// "Spring island": diam ⇄ compact, alert, banner (iPhone: 0,73–0,76 / 0,77–0,82,
+    /// pantulan ±1–3%).
+    pub const RESIZE: Spring = Spring::new(0.75, 0.79);
+    /// Mengecil ke ukuran diam sebelum berganti isi (iPhone: ±0,27 dtk).
+    pub const SWAP_OUT: Spring = Spring::new(0.40, 0.92);
     /// Membelah / menyatu (efek gooey).
-    pub const SPLIT: Spring = Spring::new(0.55, 0.72);
+    pub const SPLIT: Spring = Spring::new(0.60, 0.78);
     /// Membesar saat kursor di atas island.
     pub const HOVER: Spring = Spring::new(0.25, 0.85);
     /// Mengempis saat ditekan.

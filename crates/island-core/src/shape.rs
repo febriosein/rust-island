@@ -8,17 +8,19 @@ use crate::{ActivityKind, AlertSize, Motion, Presentation, Rect};
 pub const CANVAS_W: f32 = 480.0;
 pub const CANVAS_H: f32 = 240.0;
 /// Jarak pil dari tepi atas layar.
-pub const TOP: f32 = 6.0;
-pub const BAR_H: f32 = 34.0;
-pub const IDLE_W: f32 = 120.0;
-pub const ALERT_H: f32 = 40.0;
-pub const BANNER_H: f32 = 76.0;
+pub const TOP: f32 = 10.0;
+pub const BAR_H: f32 = 37.0;
+pub const IDLE_W: f32 = 126.0;
+pub const ALERT_H: f32 = 37.0;
+pub const BANNER_H: f32 = 78.0;
 /// Ruang ekstra di kanan pil untuk titik indikator privasi.
 pub const INDICATOR_W: f32 = 20.0;
-pub const BUBBLE_D: f32 = 34.0;
+/// Lebar island terbuka (iPhone 14 Pro: layar 393 pt − margin ±10,5 pt kiri-kanan).
+pub const EXPANDED_W: f32 = 372.0;
+pub const BUBBLE_D: f32 = 37.0;
 pub const BUBBLE_GAP: f32 = 8.0;
-const SPLIT_PILL_W: f32 = 236.0;
-const MAX_RADIUS: f32 = 42.0;
+const SPLIT_PILL_W: f32 = 210.0;
+const MAX_RADIUS: f32 = 40.0;
 const GOOEY: f32 = 14.0;
 const HOVER_SCALE: f32 = 1.035;
 const PRESS_SCALE: f32 = 0.965;
@@ -26,31 +28,34 @@ const HIDDEN_SCALE: f32 = 0.8;
 
 fn compact_width(kind: ActivityKind) -> f32 {
     match kind {
-        ActivityKind::Media => 280.0,
-        ActivityKind::Stopwatch => 220.0,
-        ActivityKind::Timer => 220.0,
-        ActivityKind::Shelf => 200.0,
+        // iPhone: musik 200–207, timer 258, ikon+isi pendek 190–210 pt.
+        ActivityKind::Media => 200.0,
+        ActivityKind::Stopwatch => 250.0,
+        ActivityKind::Timer => 250.0,
+        ActivityKind::Shelf => 210.0,
         ActivityKind::External { .. } => 250.0,
     }
 }
 
 fn alert_width(size: AlertSize) -> f32 {
     match size {
-        AlertSize::Small => 176.0,
-        AlertSize::Medium => 250.0,
-        AlertSize::Large => 310.0,
-        AlertSize::Banner => 380.0,
+        // iPhone: Focus 191, Silent 260, Charging 327, banner 370–375 pt.
+        AlertSize::Small => 192.0,
+        AlertSize::Medium => 260.0,
+        AlertSize::Large => 328.0,
+        AlertSize::Banner => EXPANDED_W,
     }
 }
 
 fn expanded_size(kind: ActivityKind) -> (f32, f32) {
     match kind {
-        ActivityKind::Media => (400.0, 178.0),
-        ActivityKind::Stopwatch => (400.0, 116.0),
-        ActivityKind::Timer => (400.0, 116.0),
-        ActivityKind::Shelf => (400.0, 150.0),
-        ActivityKind::External { buttons: true, .. } => (400.0, 160.0),
-        ActivityKind::External { buttons: false, .. } => (400.0, 124.0),
+        // iPhone: kartu musik 372×196, banner timer/panggilan ±374×80 (kapsul).
+        ActivityKind::Media => (EXPANDED_W, 196.0),
+        ActivityKind::Stopwatch => (EXPANDED_W, 80.0),
+        ActivityKind::Timer => (EXPANDED_W, 80.0),
+        ActivityKind::Shelf => (EXPANDED_W, 160.0),
+        ActivityKind::External { buttons: true, .. } => (EXPANDED_W, 160.0),
+        ActivityKind::External { buttons: false, .. } => (EXPANDED_W, 124.0),
     }
 }
 
@@ -218,16 +223,20 @@ impl ShapeAnim {
     /// Pindah ke target baru. Mengembalikan spring yang dipakai, agar konten
     /// (matched geometry) bergerak dengan karakter yang sama.
     pub fn retarget(&mut self, t: ShapeTarget, now: f64, motion: &Motion) -> Spring {
-        let spring = motion.spring(if t.expanded && !self.target.expanded {
+        let spring = if t.expanded && !self.target.expanded {
             Spring::EXPAND
         } else if self.target.expanded && !t.expanded {
             Spring::COLLAPSE
-        } else if t.alert && !self.target.alert {
-            // Alert "meletup" sedikit, seperti HUD iPhone.
-            Spring::new(0.42, 0.7)
         } else {
             Spring::RESIZE
-        });
+        };
+        self.retarget_with(t, spring, now, motion)
+    }
+
+    /// Seperti [`retarget`](Self::retarget) dengan spring pilihan pemanggil (mis. mengecil dulu
+    /// ke ukuran diam saat isi berganti).
+    pub fn retarget_with(&mut self, t: ShapeTarget, spring: Spring, now: f64, motion: &Motion) -> Spring {
+        let spring = motion.spring(spring);
         if t == self.target {
             return spring;
         }
@@ -429,5 +438,48 @@ mod tests {
         assert!(!anim.fully_hidden(0.05));
         assert!(anim.fully_hidden(5.0));
         assert!(anim.geometry(5.0).opacity < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod iphone_fidelity {
+    use super::*;
+
+    /// Titik hasil ukur Dynamic Island iPhone 14 Pro (rekaman 60 fps, adegan Personal Hotspot):
+    /// diam 126 pt → compact 199,1 pt. (detik sejak mulai, lebar pt)
+    const HOTSPOT: [(f64, f32); 16] = [
+        (0.038, 131.2),
+        (0.072, 137.1),
+        (0.105, 145.6),
+        (0.138, 154.7),
+        (0.172, 162.6),
+        (0.205, 170.4),
+        (0.238, 177.6),
+        (0.272, 182.8),
+        (0.305, 188.7),
+        (0.338, 191.9),
+        (0.372, 195.2),
+        (0.405, 197.2),
+        (0.438, 198.5),
+        (0.472, 199.8),
+        (0.538, 200.4),
+        (0.872, 199.1),
+    ];
+
+    #[test]
+    fn compact_expansion_follows_iphone_curve() {
+        let motion = Motion::default();
+        let idle = ShapeTarget::for_presentation(Presentation::Idle);
+        assert_eq!((idle.w, idle.h), (126.0, 37.0), "ukuran diam iPhone 126×37 pt");
+        let mut anim = ShapeAnim::new(idle);
+        let target = ShapeTarget { w: 199.1, ..idle };
+        anim.retarget(target, 0.0, &motion);
+        let mut worst = 0.0f32;
+        for (t, w) in HOTSPOT {
+            let ours = anim.geometry(t).hw * 2.0;
+            worst = worst.max((ours - w).abs());
+        }
+        // Selisih maksimum < 4,5 pt di sepanjang kurva (±6% dari jarak 73 pt).
+        assert!(worst < 4.5, "selisih terbesar dengan iPhone {worst:.1} pt");
     }
 }

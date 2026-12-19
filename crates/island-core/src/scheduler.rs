@@ -2,7 +2,7 @@
 
 use crate::{ActivityEntry, ActivityKind, AlertSize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Presentation {
     Hidden,
     Idle,

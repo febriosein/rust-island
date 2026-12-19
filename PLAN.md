@@ -404,6 +404,11 @@ pub trait Provider: Send + 'static {
 Ukuran dalam DIP (otomatis dikali skala DPI monitor). Ini **nilai awal**; akan di-tune dengan
 membandingkan rekaman slow-motion 240 fps iPhone asli dengan rekaman layar island kita.
 
+> **Diperbarui (ADR 0014):** ukuran dan spring di bawah sudah diganti dengan nilai hasil ukur
+> rekaman Dynamic Island iPhone 14 Pro (diam 126×37, terbuka 372, `RESIZE` 0,75/0,79, dst.).
+> Lihat [`docs/analisis-dynamic-island.md`](docs/analisis-dynamic-island.md). Tabel di bawah
+> disimpan sebagai catatan rencana awal.
+
 | Presentasi | Ukuran (L × T) | Radius sudut |
 |---|---|---|
 | Idle | 120 × 34 | kapsul (T/2) |

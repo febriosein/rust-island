@@ -29,6 +29,11 @@ const VOLUME_STEP: f32 = 0.02;
 const MEDIA_GONE_GRACE: f64 = 1.5;
 const LONG_PRESS: f64 = 0.45;
 const APPEAR_DELAY: f64 = 0.06;
+/// Ganti isi: island mengecil ke ukuran diam selama ini dulu, lalu melebar ke isi baru
+/// (iPhone: ±0,27 dtk).
+const SWAP_HOLD: f64 = 0.24;
+/// Isi baru muncul saat bentuk sudah ±80% (iPhone: ±0,25 dtk setelah island mulai melebar).
+const CONTENT_LAG: f64 = 0.24;
 
 pub const MENU_OPEN: u32 = 1;
 pub const MENU_TOGGLE: u32 = 2;
@@ -118,7 +123,14 @@ pub struct App {
     scene: Scene,
     presentation: Presentation,
     morph: Spring,
-    fresh: bool,
+    /// Jeda munculnya isi untuk sinkronisasi scene berikutnya (None = tidak ada isi baru).
+    appear_delay: Option<f64>,
+    /// Isi lama keluar semua (ganti aktivitas).
+    replace_content: bool,
+    /// Ganti isi lewat ukuran diam: (waktu melebar, target akhir).
+    swap: Option<(f64, ShapeTarget)>,
+    /// Identitas tampilan (presentasi + jenis alert), untuk mendeteksi ganti isi.
+    identity: u64,
     dirty: bool,
     media: Option<MediaSnapshot>,
     media_since: f64,
@@ -215,7 +227,10 @@ impl App {
             scene: Scene::new(),
             presentation: Presentation::Idle,
             morph: Spring::RESIZE,
-            fresh: true,
+            appear_delay: Some(APPEAR_DELAY),
+            replace_content: false,
+            swap: None,
+            identity: 0,
             dirty: true,
             media: None,
             media_since: 0.0,
@@ -477,6 +492,55 @@ impl App {
         }
     }
 
+    /// Identitas isi yang tampil: presentasi + jenis alert (dua alert berbeda dengan ukuran sama
+    /// tetap dianggap ganti isi).
+    fn identity_of(&self, p: Presentation) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        p.hash(&mut h);
+        if let (Presentation::Alert(_), Some(a)) = (p, &self.alert) {
+            std::mem::discriminant(&a.kind).hash(&mut h);
+            match &a.kind {
+                AlertKind::Notification { id, .. } => id.hash(&mut h),
+                AlertKind::KeyLock { key, .. } => (*key as u8).hash(&mut h),
+                AlertKind::Privacy { kind, .. } => (*kind as u8).hash(&mut h),
+                _ => {}
+            }
+        }
+        h.finish()
+    }
+
+    /// iPhone tidak memorf langsung dari satu isi ke isi lain: pil mengecil ke ukuran diam dulu,
+    /// lalu melebar ke isi baru. Berlaku antar compact/split/alert yang berbeda aktivitasnya.
+    fn is_swap(old: Presentation, new: Presentation) -> bool {
+        let primary = |p: Presentation| match p {
+            Presentation::Compact(k) | Presentation::Split { primary: k, .. } => Some(k),
+            _ => None,
+        };
+        let collapsed = |p: Presentation| {
+            matches!(
+                p,
+                Presentation::Compact(_) | Presentation::Split { .. } | Presentation::Alert(_)
+            )
+        };
+        if !collapsed(old) || !collapsed(new) {
+            return false;
+        }
+        // Aktivitas kedua masuk/keluar di samping aktivitas yang sama: lingkaran saja yang bergerak.
+        !(primary(old).is_some() && primary(old) == primary(new))
+    }
+
+    /// Kapan isi baru muncul, mengikuti koreografi iPhone: bentuk dulu, isi menyusul.
+    fn content_delay(old: Presentation, new: Presentation) -> f64 {
+        match (old, new) {
+            // Dibuka (klik/tahan): isi langsung tampil buram lalu menajam.
+            (_, Presentation::Expanded(_)) => 0.02,
+            (Presentation::Idle | Presentation::Hidden, _) => CONTENT_LAG,
+            (Presentation::Expanded(_), _) => CONTENT_LAG * 0.8,
+            _ => APPEAR_DELAY,
+        }
+    }
+
     fn recompute(&mut self, now: f64) {
         let acts = self.activities(now);
         if let Some(k) = self.expanded
@@ -487,20 +551,58 @@ impl App {
         let alert = self.alert.as_ref().map(|a| a.kind.size());
         let p = scheduler::present(&acts, self.expanded, self.fullscreen || self.paused, alert);
         let indicator = self.config.privacy.indicator && self.privacy.strongest().is_some();
-        if p != self.presentation || indicator != self.indicator {
+        let identity = self.identity_of(p);
+        let changed = p != self.presentation || identity != self.identity;
+        if changed || indicator != self.indicator {
             let before = self.shape.geometry(now).bounds();
             let target = ShapeTarget::for_presentation(p).with_indicator(indicator);
+            let old = self.presentation;
+            let swap = changed && Self::is_swap(old, p) && !self.motion.reduced;
             self.indicator = indicator;
-            self.morph = self.shape.retarget(target, now, &self.motion);
-            self.hit_transition = Some(before.union(&target.bounds()));
-            if self.log_changes {
-                println!("[{now:7.3}] {:?} -> {p:?}", self.presentation);
+            if swap {
+                let idle = ShapeTarget::for_presentation(Presentation::Idle).with_indicator(indicator);
+                self.morph = self
+                    .shape
+                    .retarget_with(idle, Spring::SWAP_OUT, now, &self.motion);
+                self.swap = Some((now + SWAP_HOLD, target));
+            } else {
+                self.swap = None;
+                self.morph = self.shape.retarget(target, now, &self.motion);
             }
-            self.fresh |= p != self.presentation;
+            self.hit_transition = Some(before.union(&target.bounds()));
+            if self.log_changes && changed {
+                println!(
+                    "[{now:7.3}] {old:?} -> {p:?}{}",
+                    if swap { " (lewat diam)" } else { "" }
+                );
+            }
+            if changed {
+                let delay = if swap {
+                    SWAP_HOLD + CONTENT_LAG
+                } else {
+                    Self::content_delay(old, p)
+                };
+                self.appear_delay = Some(delay);
+                self.replace_content |= swap;
+            }
             self.presentation = p;
+            self.identity = identity;
             if !matches!(p, Presentation::Expanded(_)) {
                 self.collapse_at = None;
             }
+            self.dirty = true;
+        }
+    }
+
+    /// Tahap kedua ganti isi: dari ukuran diam melebar ke isi baru.
+    fn tick_swap(&mut self, now: f64) {
+        if let Some((at, target)) = self.swap
+            && now >= at
+        {
+            self.swap = None;
+            self.morph = self
+                .shape
+                .retarget_with(target, Spring::RESIZE, now, &self.motion);
             self.dirty = true;
         }
     }
@@ -1619,6 +1721,7 @@ impl App {
     pub fn tick(&mut self, now: f64) -> Vec<Effect> {
         let mut effects = Vec::new();
         self.tick_timer(now, &mut effects);
+        self.tick_swap(now);
         self.tick_externals(now);
         self.expire_hidden(now);
         if let Some(t) = self.media_gone_since
@@ -1713,6 +1816,9 @@ impl App {
             }
         }
         if let Some(t) = self.collapse_at {
+            add(t);
+        }
+        if let Some((t, _)) = self.swap {
             add(t);
         }
         if let Some(p) = &self.press
@@ -1861,13 +1967,16 @@ impl App {
             alert: self.alert.as_ref(),
             now,
         };
-        let mut layout = view::build(self.presentation, &self.shape.target(), &vm);
+        // Saat ganti isi, tata letak memakai ukuran akhir (bukan ukuran diam sementara).
+        let target = self.swap.map_or_else(|| self.shape.target(), |(_, t)| t);
+        let mut layout = view::build(self.presentation, &target, &vm);
         if !self.config.media.visualizer {
             layout.retain(|n| n.key != Key::of("bars"));
         }
-        let delay = if self.fresh { APPEAR_DELAY } else { 0.0 };
-        self.scene.sync(layout, self.morph, delay, now, &self.motion);
-        self.fresh = false;
+        let delay = self.appear_delay.take().unwrap_or(0.0);
+        let replace = std::mem::take(&mut self.replace_content);
+        self.scene
+            .sync(layout, self.morph, delay, replace, now, &self.motion);
     }
 
     pub fn geometry(&self, now: f64) -> ShapeGeometry {
@@ -2898,5 +3007,80 @@ mod phase7_tests {
         app.ipc_alert(kind, 7.0, Vec::new(), 1.0).unwrap();
         let a = app.alert.as_ref().unwrap();
         assert!((a.until - 8.0).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod choreography_tests {
+    use super::*;
+
+    #[test]
+    fn switching_content_goes_through_idle_like_iphone() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(tests::media(PlaybackStatus::Playing)), 0.0);
+        app.tick(2.0);
+        assert_eq!(app.shape.target().w, 200.0, "compact musik iPhone ±200 pt");
+        // Alert lain datang: mengecil ke ukuran diam dulu…
+        app.show_alert(AlertKind::Mic { muted: true }, 2.0);
+        assert_eq!(
+            app.presentation(),
+            Presentation::Alert(island_core::AlertSize::Medium)
+        );
+        assert_eq!(app.shape.target().w, 126.0);
+        assert!(
+            app.next_deadline(2.0)
+                .is_some_and(|d| d <= 2.0 + SWAP_HOLD + 1e-9)
+        );
+        // …lalu melebar ke alert.
+        app.tick(2.0 + SWAP_HOLD + 0.001);
+        assert_eq!(app.shape.target().w, 260.0);
+        // Volume yang terus berubah (alert sejenis) tidak mengulang animasi ganti isi.
+        app.show_alert(
+            AlertKind::Volume {
+                level: 0.5,
+                muted: false,
+            },
+            5.0,
+        );
+        app.tick(5.0 + SWAP_HOLD + 0.01);
+        let w = app.shape.target().w;
+        app.show_alert(
+            AlertKind::Volume {
+                level: 0.6,
+                muted: false,
+            },
+            5.5,
+        );
+        assert_eq!(app.shape.target().w, w);
+        assert!(app.swap.is_none());
+    }
+
+    #[test]
+    fn content_waits_for_shape_but_opens_immediately_on_click() {
+        assert_eq!(
+            App::content_delay(Presentation::Idle, Presentation::Compact(ActivityKind::Media)),
+            CONTENT_LAG
+        );
+        assert!(
+            App::content_delay(
+                Presentation::Compact(ActivityKind::Media),
+                Presentation::Expanded(ActivityKind::Media)
+            ) < 0.05
+        );
+        assert!(!App::is_swap(
+            Presentation::Compact(ActivityKind::Media),
+            Presentation::Split {
+                primary: ActivityKind::Media,
+                secondary: ActivityKind::Timer
+            }
+        ));
+        assert!(App::is_swap(
+            Presentation::Compact(ActivityKind::Media),
+            Presentation::Compact(ActivityKind::Timer)
+        ));
+        assert!(!App::is_swap(
+            Presentation::Idle,
+            Presentation::Compact(ActivityKind::Media)
+        ));
     }
 }

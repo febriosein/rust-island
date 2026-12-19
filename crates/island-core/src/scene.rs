@@ -9,7 +9,8 @@ use island_anim::{Animated, Spring};
 use crate::view::{Action, Key, Node};
 use crate::{Motion, Rect};
 
-const APPEAR: Spring = Spring::new(0.34, 1.0);
+/// Isi muncul: buram → tajam ±0,15 dtk (iPhone).
+const APPEAR: Spring = Spring::new(0.30, 1.0);
 const LEAVE: Spring = Spring::new(0.16, 1.0);
 
 struct SceneNode {
@@ -87,8 +88,33 @@ impl Scene {
 
     /// Samakan scene dengan layout baru.
     /// `morph`: spring untuk node yang berpindah; `appear_delay`: jeda sebelum node baru muncul.
-    pub fn sync(&mut self, layout: Vec<Node>, morph: Spring, appear_delay: f64, now: f64, motion: &Motion) {
+    /// `replace`: semua isi lama keluar dan isi baru muncul dari awal walau key-nya sama (dipakai
+    /// saat island berganti aktivitas, seperti iPhone).
+    pub fn sync(
+        &mut self,
+        layout: Vec<Node>,
+        morph: Spring,
+        appear_delay: f64,
+        replace: bool,
+        now: f64,
+        motion: &Motion,
+    ) {
         let mut old = std::mem::take(&mut self.nodes);
+        if replace {
+            for s in &mut old {
+                if !s.leaving {
+                    s.leaving = true;
+                    s.presence.animate_to(0.0, motion.spring(LEAVE), now);
+                }
+            }
+            old.extend(
+                layout
+                    .into_iter()
+                    .map(|n| SceneNode::new(n, now, appear_delay, motion)),
+            );
+            self.nodes = old;
+            return;
+        }
         let mut kept = Vec::with_capacity(layout.len());
         for node in layout {
             match old.iter().position(|s| s.node.key == node.key) {
@@ -201,6 +227,7 @@ mod tests {
             vec![node("art", Rect::new(10.0, 10.0, 24.0, 24.0), None)],
             Spring::EXPAND,
             0.0,
+            false,
             0.0,
             &m,
         );
@@ -209,6 +236,7 @@ mod tests {
             vec![node("art", Rect::new(40.0, 30.0, 56.0, 56.0), None)],
             Spring::EXPAND,
             0.0,
+            false,
             5.0,
             &m,
         );
@@ -232,6 +260,7 @@ mod tests {
             vec![node("a", Rect::new(0.0, 0.0, 10.0, 10.0), None)],
             Spring::RESIZE,
             0.0,
+            false,
             0.0,
             &m,
         );
@@ -240,6 +269,7 @@ mod tests {
             vec![node("b", Rect::new(0.0, 0.0, 10.0, 10.0), None)],
             Spring::RESIZE,
             0.05,
+            false,
             5.0,
             &m,
         );
@@ -257,6 +287,7 @@ mod tests {
             vec![node("a", Rect::new(0.0, 0.0, 10.0, 10.0), None)],
             Spring::RESIZE,
             0.1,
+            false,
             0.0,
             &m,
         );
@@ -280,6 +311,7 @@ mod tests {
             ],
             Spring::RESIZE,
             0.0,
+            false,
             0.0,
             &m,
         );
