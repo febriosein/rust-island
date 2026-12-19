@@ -307,6 +307,31 @@ impl SettingsApp {
                 .step_by(0.1)
                 .suffix(if en { " s" } else { " dtk" }),
         );
+
+        heading(ui, if en { "Apps & scripts" } else { "App & skrip" });
+        check(
+            ui,
+            &mut c.api.enabled,
+            if en {
+                "Allow apps & scripts to show activities"
+            } else {
+                "Izinkan app & skrip menampilkan aktivitas"
+            },
+            if en {
+                "Only programs running as you on this PC (named pipe). See docs/api.md."
+            } else {
+                "Hanya program milik Anda di PC ini (named pipe). Lihat docs/api.md."
+            },
+        );
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.add_space(26.0);
+            ui.label(
+                RichText::new(format!(r"\\.\pipe\dynamic-island-{user}"))
+                    .monospace()
+                    .weak(),
+            );
+        });
     }
 
     fn page_media(&mut self, ui: &mut egui::Ui) {

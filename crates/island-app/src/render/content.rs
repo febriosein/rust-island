@@ -475,6 +475,20 @@ impl ContentCache {
                         d2d.DrawGeometry(&geom, &self.brush, width, &self.round);
                     }
                 }
+                Content::Pill { color } => {
+                    let pressed = f.pressed == Some(p.node.key);
+                    let hovered = f.hovered == Some(p.node.key);
+                    let boost = if pressed {
+                        0.2
+                    } else if hovered {
+                        0.1
+                    } else {
+                        0.0
+                    };
+                    self.brush
+                        .SetColor(&d2c(self.tone(color.with_alpha((color.a + boost).min(1.0)))));
+                    d2d.FillRoundedRectangle(&rounded(frame, frame.h / 2.0), &self.brush);
+                }
                 Content::Battery { level, color } => {
                     // Badan baterai (outline), kutub, lalu isi sesuai level.
                     let body = Rect::new(frame.x, frame.y, frame.w - 3.0, frame.h);
@@ -999,6 +1013,27 @@ fn build_phase5_glyphs(factory: &ID2D1Factory1, map: &mut HashMap<Glyph, GlyphGe
 
     map.insert(Glyph::Dot, fill_stroke(Some(circle(f, 0.5, 0.5, 0.5)?), None));
 
+    // Centang & peringatan (untuk aktivitas API).
+    map.insert(
+        Glyph::Check,
+        fill_stroke(
+            None,
+            Some((lines(f, &[vec![(0.16, 0.54), (0.4, 0.77), (0.85, 0.24)]])?, 0.13)),
+        ),
+    );
+    let tri = closed(&[(0.5, 0.06), (0.96, 0.9), (0.04, 0.9)])?;
+    let mark = group(
+        f,
+        vec![
+            rrect(f, 0.45, 0.32, 0.55, 0.62, 0.05)?,
+            circle(f, 0.5, 0.75, 0.06)?,
+        ],
+    )?;
+    map.insert(
+        Glyph::Warning,
+        fill_stroke(Some(exclude(f, &tri, &mark)?), Some((tri, 0.06))),
+    );
+
     // Lonceng: kubah + bibir + bandul.
     let mut bell = vec![(0.14, 0.76)];
     bell.extend(arc(0.5, 0.42, 0.3, 180.0, 360.0));
@@ -1245,6 +1280,7 @@ impl ContentCache {
                     ((value * 600.0) as i32).hash(&mut h);
                     hash_color(*color, &mut h);
                 }
+                Content::Pill { color } => hash_color(*color, &mut h),
                 Content::Battery { level, color } => {
                     ((level * 1000.0) as i32).hash(&mut h);
                     hash_color(*color, &mut h);

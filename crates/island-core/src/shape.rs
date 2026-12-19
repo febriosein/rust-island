@@ -30,6 +30,7 @@ fn compact_width(kind: ActivityKind) -> f32 {
         ActivityKind::Stopwatch => 220.0,
         ActivityKind::Timer => 220.0,
         ActivityKind::Shelf => 200.0,
+        ActivityKind::External { .. } => 250.0,
     }
 }
 
@@ -48,6 +49,8 @@ fn expanded_size(kind: ActivityKind) -> (f32, f32) {
         ActivityKind::Stopwatch => (400.0, 116.0),
         ActivityKind::Timer => (400.0, 116.0),
         ActivityKind::Shelf => (400.0, 150.0),
+        ActivityKind::External { buttons: true, .. } => (400.0, 160.0),
+        ActivityKind::External { buttons: false, .. } => (400.0, 124.0),
     }
 }
 

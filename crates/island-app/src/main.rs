@@ -9,6 +9,7 @@ mod args;
 mod config_watch;
 mod demo;
 mod dragdrop;
+mod ipc_server;
 mod render;
 mod state;
 mod system;
@@ -146,6 +147,7 @@ fn apply_config(
     }
     apply_accessibility(app, renderer);
     dragdrop::set_enabled(app.config.shelf.enabled);
+    API_ENABLED.store(app.config.api.enabled, std::sync::atomic::Ordering::Relaxed);
     if real
         && let Ok(exe) = std::env::current_exe()
         && let Err(e) = system::sync_autostart(
@@ -184,6 +186,42 @@ fn apply_accessibility(app: &mut App, renderer: &mut Renderer) {
 }
 
 const TRAY_TIP: &str = "Dynamic Island";
+
+/// Status `api.enabled` terakhir (dibaca server setiap putaran).
+static API_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Jalankan perintah API di UI thread dan jawab thread koneksi.
+fn handle_ipc(cmd: ipc_server::UiCommand, app: &mut App, now: f64) {
+    use ipc_server::UiCommand;
+    match cmd {
+        UiCommand::Upsert {
+            id,
+            view,
+            buttons,
+            priority,
+            ttl,
+            images,
+            reply,
+        } => {
+            let _ = reply.send(app.ipc_upsert(id, *view, buttons, priority, ttl, images, now));
+        }
+        UiCommand::End {
+            id,
+            dismiss_after,
+            reply,
+        } => {
+            let _ = reply.send(app.ipc_end(&id, dismiss_after, now));
+        }
+        UiCommand::Alert {
+            kind,
+            duration,
+            images,
+            reply,
+        } => {
+            let _ = reply.send(app.ipc_alert(kind, duration, images, now));
+        }
+    }
+}
 
 /// Pompa semua pesan Win32. `false` jika ada WM_QUIT.
 fn pump_messages() -> bool {
@@ -231,6 +269,22 @@ fn main() -> Result<()> {
 
     // Config (+ hot reload). Mode demo selalu memakai default dan tidak menyentuh file.
     let config_path = (!args.demo).then(island_config::default_path).flatten();
+    // API eksternal (named pipe). Mode demo tidak membuka pipe.
+    let wake_handle = windows.visual.0 as usize;
+    let (ipc, ipc_rx) = if args.demo {
+        (None, None)
+    } else {
+        match ipc_server::IpcServer::start(move || wake_ui(wake_handle)) {
+            Ok((server, rx)) => {
+                println!("API: {}", server.name);
+                (Some(server), Some(rx))
+            }
+            Err(e) => {
+                eprintln!("[api] tidak tersedia: {e:#}");
+                (None, None)
+            }
+        }
+    };
     let mut startup_problems = Vec::new();
     let config = match &config_path {
         Some(path) => {
@@ -449,6 +503,11 @@ fn main() -> Result<()> {
         while let Ok((id, art)) = thumb_rx.try_recv() {
             app.set_shelf_icon(id, art);
         }
+        if let Some(rx) = &ipc_rx {
+            while let Ok(cmd) = rx.try_recv() {
+                handle_ipc(cmd, &mut app, now);
+            }
+        }
         while let Ok(result) = config_rx.try_recv() {
             match result {
                 Ok(config) => {
@@ -561,6 +620,16 @@ fn main() -> Result<()> {
                     }
                 }
                 Effect::Quit => break 'main,
+            }
+        }
+        let events = app.take_ipc_events();
+        if let Some(server) = &ipc {
+            server.set_enabled(API_ENABLED.load(std::sync::atomic::Ordering::Relaxed));
+            for event in &events {
+                if let island_ipc::Event::Ended { id, .. } = event {
+                    server.forget(id);
+                }
+                server.broadcast(event);
             }
         }
         if app.take_state_changed() && real {

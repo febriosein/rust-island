@@ -7,12 +7,13 @@ use std::path::PathBuf;
 
 use island_config::{ClickAction, Config, HotkeySpec};
 use island_core::i18n;
-use island_core::view::{self, ShelfFileView, StopwatchView, TimerView, UNLOCK_STAGE};
+use island_core::view::{self, ExternalView, ShelfFileView, StopwatchView, TimerView, UNLOCK_STAGE};
 use island_core::{
     Action, ActivityEntry, ActivityKind, Alert, AlertKind, Artwork, Countdown, Key, MediaSnapshot, Motion,
     Placed, PlaybackStatus, Presentation, Priority, PrivacyKind, Rect, Scene, ShapeAnim, ShapeGeometry,
     ShapeTarget, Stopwatch, ViewModel, scheduler,
 };
+use island_ipc::{ApiError, ErrorCode, Event as IpcEvent, MAX_ACTIVITIES};
 use island_providers::media::MediaCommand;
 use island_providers::notifications::NotificationEvent;
 use island_providers::privacy::PrivacyState;
@@ -157,7 +158,33 @@ pub struct App {
     drop_hover: bool,
     privacy_ready: bool,
     last_timer: f64,
+    externals: Vec<External>,
+    next_handle: u16,
+    ipc_events: Vec<IpcEvent>,
+    alert_images: Vec<Artwork>,
     state_changed: bool,
+}
+
+/// Aktivitas dari API eksternal.
+struct External {
+    id: String,
+    view: ExternalView,
+    /// Id tombol (urut sama dengan label di `view.buttons`).
+    buttons: Vec<String>,
+    priority: Priority,
+    since: f64,
+    updated: f64,
+    ttl: f64,
+    images: Vec<Artwork>,
+    ending_at: Option<f64>,
+}
+
+/// Sama aktivitasnya (aktivitas API dibandingkan per handle, bukan per bentuk tampilan).
+fn same_activity(a: ActivityKind, b: ActivityKind) -> bool {
+    match (a, b) {
+        (ActivityKind::External { handle: x, .. }, ActivityKind::External { handle: y, .. }) => x == y,
+        _ => a == b,
+    }
 }
 
 /// Status yang bertahan setelah island ditutup: (durasi, sisa, berjalan) timer,
@@ -226,6 +253,10 @@ impl App {
             drop_hover: false,
             privacy_ready: false,
             last_timer: 300.0,
+            externals: Vec::new(),
+            next_handle: 1,
+            ipc_events: Vec::new(),
+            alert_images: Vec::new(),
             state_changed: false,
         }
     }
@@ -285,6 +316,13 @@ impl App {
                 since,
             });
         }
+        for e in &self.externals {
+            list.push(ActivityEntry {
+                kind: Self::external_kind(e),
+                priority: e.priority,
+                since: e.since,
+            });
+        }
         if !self.shelf.is_empty() || self.drop_hover {
             list.push(ActivityEntry {
                 kind: ActivityKind::Shelf,
@@ -307,7 +345,7 @@ impl App {
     }
 
     fn is_hidden(&self, kind: ActivityKind) -> bool {
-        self.hidden.iter().any(|(k, _)| *k == kind)
+        self.hidden.iter().any(|(k, _)| same_activity(*k, kind))
     }
 
     /// Aktivitas yang sedang menjadi pil utama (target swipe).
@@ -331,6 +369,11 @@ impl App {
             ActivityKind::Media => Hidden::UntilChange(self.media_identity()),
             _ => Hidden::Until(now + HIDE_FOR),
         };
+        if let ActivityKind::External { handle, .. } = kind
+            && let Some(e) = self.external_by_handle(handle)
+        {
+            self.ipc_events.push(IpcEvent::Hidden { id: e.id.clone() });
+        }
         self.hidden.push((kind, until));
         self.recompute(now);
         self.dirty = true;
@@ -629,6 +672,152 @@ impl App {
         }
     }
 
+    // ---------------------------------------------------------------- Fase 7: API
+
+    fn external_kind(e: &External) -> ActivityKind {
+        ActivityKind::External {
+            handle: e.view.handle,
+            buttons: !e.view.buttons.is_empty(),
+        }
+    }
+
+    /// Mulai/perbarui aktivitas dari API (dipanggil saat server menerima `activity.start/update`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ipc_upsert(
+        &mut self,
+        id: String,
+        mut view: ExternalView,
+        buttons: Vec<String>,
+        priority: island_ipc::Priority,
+        ttl: f64,
+        images: Vec<Artwork>,
+        now: f64,
+    ) -> Result<(), ApiError> {
+        if !self.config.api.enabled {
+            return Err(ApiError::new(
+                ErrorCode::Disabled,
+                "API dimatikan di Settings island",
+            ));
+        }
+        let priority = match priority {
+            island_ipc::Priority::Low => Priority::Low,
+            island_ipc::Priority::Normal => Priority::Normal,
+            island_ipc::Priority::High => Priority::High,
+        };
+        if let Some(e) = self.externals.iter_mut().find(|e| e.id == id) {
+            view.handle = e.view.handle;
+            e.view = view;
+            e.buttons = buttons;
+            e.priority = priority;
+            e.ttl = ttl;
+            e.updated = now;
+            e.images = images;
+            e.ending_at = None;
+        } else {
+            if self.externals.len() >= MAX_ACTIVITIES {
+                return Err(ApiError::new(
+                    ErrorCode::Limit,
+                    format!("maksimal {MAX_ACTIVITIES} aktivitas API sekaligus"),
+                ));
+            }
+            view.handle = self.next_handle;
+            self.next_handle = self.next_handle.wrapping_add(1).max(1);
+            self.externals.push(External {
+                id,
+                view,
+                buttons,
+                priority,
+                since: now,
+                updated: now,
+                ttl,
+                images,
+                ending_at: None,
+            });
+        }
+        self.recompute(now);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// `activity.end`: hilang sekarang, atau setelah `dismiss_after` detik.
+    pub fn ipc_end(&mut self, id: &str, dismiss_after: f64, now: f64) -> Result<(), ApiError> {
+        let Some(i) = self.externals.iter().position(|e| e.id == id) else {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("aktivitas {id} tidak ada"),
+            ));
+        };
+        if dismiss_after > 0.0 {
+            self.externals[i].ending_at = Some(now + dismiss_after);
+        } else {
+            self.remove_external(i, "ended", now);
+        }
+        Ok(())
+    }
+
+    /// `alert.show` dari API.
+    pub fn ipc_alert(
+        &mut self,
+        kind: AlertKind,
+        duration: f64,
+        images: Vec<Artwork>,
+        now: f64,
+    ) -> Result<(), ApiError> {
+        if !self.config.api.enabled {
+            return Err(ApiError::new(
+                ErrorCode::Disabled,
+                "API dimatikan di Settings island",
+            ));
+        }
+        self.alert_images = images;
+        self.show_alert(kind, now);
+        if let Some(a) = &mut self.alert
+            && matches!(a.kind, AlertKind::Custom { .. })
+        {
+            a.until = a.since + duration;
+        }
+        Ok(())
+    }
+
+    fn remove_external(&mut self, i: usize, reason: &str, now: f64) {
+        let e = self.externals.remove(i);
+        let kind = Self::external_kind(&e);
+        self.hidden.retain(|(k, _)| !same_activity(*k, kind));
+        if self.expanded.is_some_and(|k| same_activity(k, kind)) {
+            self.expanded = None;
+        }
+        self.ipc_events.push(IpcEvent::Ended {
+            id: e.id,
+            reason: reason.into(),
+        });
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    fn tick_externals(&mut self, now: f64) {
+        while let Some(i) = self
+            .externals
+            .iter()
+            .position(|e| now >= e.updated + e.ttl || e.ending_at.is_some_and(|t| now >= t))
+        {
+            let reason = if self.externals[i].ending_at.is_some() {
+                "ended"
+            } else {
+                "ttl"
+            };
+            self.remove_external(i, reason, now);
+        }
+    }
+
+    fn external_by_handle(&self, handle: u16) -> Option<&External> {
+        self.externals.iter().find(|e| e.view.handle == handle)
+    }
+
+    /// Event untuk klien API (tombol, ketuk, disembunyikan, berakhir).
+    pub fn take_ipc_events(&mut self) -> Vec<IpcEvent> {
+        std::mem::take(&mut self.ipc_events)
+    }
+
     // ---------------------------------------------------------------- Fase 6: config
 
     /// Terapkan config baru (saat mulai, hot reload, atau dari menu).
@@ -657,6 +846,11 @@ impl App {
         if old.timer.presets != c.timer.presets || old.hotkeys != c.hotkeys {
             self.dirty = true;
         }
+        if !self.config.api.enabled {
+            while !self.externals.is_empty() {
+                self.remove_external(0, "disabled", now);
+            }
+        }
         self.set_fullscreen(self.fullscreen_raw, now);
         self.recompute(now);
         // Bahasa / tampilan bisa berubah: bangun ulang semua konten.
@@ -681,6 +875,7 @@ impl App {
             AlertKind::Privacy { .. } => self.config.privacy.alert,
             AlertKind::Focus { .. } => self.config.focus.alert,
             AlertKind::Notice { .. } => true,
+            AlertKind::Custom { .. } => self.config.api.enabled,
         }
     }
 
@@ -1211,6 +1406,23 @@ impl App {
                 }
             }
             Action::ShelfClear => self.clear_shelf(now),
+            Action::ExternalButton { handle, button } => {
+                if let Some(e) = self.external_by_handle(handle)
+                    && let Some(id) = e.buttons.get(button as usize)
+                {
+                    let event = IpcEvent::Action {
+                        id: e.id.clone(),
+                        button: id.clone(),
+                    };
+                    self.ipc_events.push(event);
+                }
+            }
+            Action::ExternalOpen(handle) => {
+                if let Some(e) = self.external_by_handle(handle) {
+                    let event = IpcEvent::Tap { id: e.id.clone() };
+                    self.ipc_events.push(event);
+                }
+            }
             Action::ShelfFile(i) => {
                 if let Some(path) = self.shelf_paths_from(i as usize, false).pop() {
                     effects.push(Effect::OpenFile(path));
@@ -1407,6 +1619,7 @@ impl App {
     pub fn tick(&mut self, now: f64) -> Vec<Effect> {
         let mut effects = Vec::new();
         self.tick_timer(now, &mut effects);
+        self.tick_externals(now);
         self.expire_hidden(now);
         if let Some(t) = self.media_gone_since
             && now - t >= MEDIA_GONE_GRACE
@@ -1485,6 +1698,12 @@ impl App {
         for (_, until) in &self.hidden {
             if let Hidden::Until(t) = until {
                 add(*t);
+            }
+        }
+        for e in &self.externals {
+            add(e.updated + e.ttl);
+            if let Some(t) = e.ending_at {
+                add(t);
             }
         }
         if let Some(a) = &self.alert {
@@ -1573,6 +1792,14 @@ impl App {
             .collect();
         list.extend(self.notification_icons.values());
         list.extend(self.shelf.iter().filter_map(|f| f.icon.as_ref()));
+        list.extend(self.externals.iter().flat_map(|e| e.images.iter()));
+        if self
+            .alert
+            .as_ref()
+            .is_some_and(|a| matches!(a.kind, AlertKind::Custom { .. }))
+        {
+            list.extend(self.alert_images.iter());
+        }
         list
     }
 
@@ -1608,6 +1835,7 @@ impl App {
 
     /// Bangun ulang layout dan sinkronkan scene.
     pub fn update_scene(&mut self, now: f64, unix_now: f64) {
+        let externals: Vec<ExternalView> = self.externals.iter().map(|e| e.view.clone()).collect();
         let shelf: Vec<ShelfFileView> = self
             .shelf
             .iter()
@@ -1629,6 +1857,7 @@ impl App {
             timer: self.timer_view(now),
             shelf: (!self.shelf.is_empty() || self.drop_hover).then_some(shelf.as_slice()),
             privacy: self.privacy.strongest(),
+            externals: &externals,
             alert: self.alert.as_ref(),
             now,
         };
@@ -2508,5 +2737,166 @@ mod phase6_tests {
         let mut app = with(|c| c.timer.presets = vec![2, 45]);
         app.on_menu(MENU_TIMER_PRESET + 1, 1.0, 0.0);
         assert_eq!(app.saved_state(1.0).timer.map(|t| t.0), Some(45.0 * 60.0));
+    }
+}
+
+#[cfg(test)]
+mod phase7_tests {
+    use super::*;
+    use island_core::view::SlotView;
+
+    fn view(buttons: &[&str]) -> ExternalView {
+        ExternalView {
+            handle: 0,
+            tint: island_core::Color::GREEN,
+            compact_leading: SlotView {
+                glyph: Some(view::Glyph::Tray),
+                ..Default::default()
+            },
+            compact_trailing: SlotView {
+                text: Some("10%".into()),
+                ..Default::default()
+            },
+            minimal: SlotView::default(),
+            leading: SlotView::default(),
+            trailing: SlotView::default(),
+            title: "Build".into(),
+            subtitle: String::new(),
+            bottom_text: String::new(),
+            progress: Some(0.1),
+            buttons: buttons.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn start(app: &mut App, id: &str, priority: island_ipc::Priority, now: f64) -> Result<(), ApiError> {
+        app.ipc_upsert(
+            id.into(),
+            view(&["Stop"]),
+            vec!["stop".into()],
+            priority,
+            60.0,
+            Vec::new(),
+            now,
+        )
+    }
+
+    #[test]
+    fn upsert_update_end_and_limits() {
+        let mut app = App::new(Motion::default());
+        start(&mut app, "a", island_ipc::Priority::Normal, 0.0).unwrap();
+        let kind = app.presentation();
+        assert!(matches!(
+            kind,
+            Presentation::Compact(ActivityKind::External { buttons: true, .. })
+        ));
+        // Update dengan id sama → handle tetap, tanpa tombol → bentuk berubah.
+        app.ipc_upsert(
+            "a".into(),
+            view(&[]),
+            vec![],
+            island_ipc::Priority::Normal,
+            60.0,
+            Vec::new(),
+            1.0,
+        )
+        .unwrap();
+        let Presentation::Compact(ActivityKind::External { handle, buttons }) = app.presentation() else {
+            panic!()
+        };
+        assert!(!buttons);
+        assert_eq!(handle, 1);
+        for i in 1..MAX_ACTIVITIES {
+            start(&mut app, &format!("x{i}"), island_ipc::Priority::Low, 2.0).unwrap();
+        }
+        assert_eq!(
+            start(&mut app, "lebih", island_ipc::Priority::Low, 2.0)
+                .unwrap_err()
+                .code,
+            ErrorCode::Limit
+        );
+        assert_eq!(
+            app.ipc_end("hantu", 0.0, 3.0).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        app.ipc_end("a", 1.5, 3.0).unwrap();
+        assert_eq!(app.next_deadline(3.0).map(|d| d <= 4.5), Some(true));
+        app.tick(4.6);
+        assert!(app.externals.iter().all(|e| e.id != "a"));
+        let events = app.take_ipc_events();
+        assert!(events.contains(&IpcEvent::Ended {
+            id: "a".into(),
+            reason: "ended".into()
+        }));
+    }
+
+    #[test]
+    fn ttl_buttons_hide_and_disable_emit_events() {
+        let mut app = App::new(Motion::default());
+        start(&mut app, "b", island_ipc::Priority::High, 0.0).unwrap();
+        app.set_expanded(app.expand_target(false), 0.1);
+        app.update_scene(0.1, 0.0);
+        app.update_scene(1.0, 0.0);
+        let button = app
+            .placed(1.0)
+            .iter()
+            .find(|p| matches!(p.node.action, Some(Action::ExternalButton { .. })))
+            .map(|p| p.node.frame)
+            .expect("tombol");
+        let (x, y) = (button.center_x(), button.center_y());
+        app.on_down(Button::Left, x, y, 1.0);
+        app.on_up(Button::Left, x, y, 1.05, 0.0);
+        assert_eq!(
+            app.take_ipc_events(),
+            vec![IpcEvent::Action {
+                id: "b".into(),
+                button: "stop".into()
+            }]
+        );
+        // Swipe/sembunyikan → event hidden.
+        app.set_expanded(None, 2.0);
+        app.hide_primary(2.0);
+        assert_eq!(app.take_ipc_events(), vec![IpcEvent::Hidden { id: "b".into() }]);
+        // TTL: tidak di-update 60 dtk → berakhir.
+        app.tick(61.0);
+        assert_eq!(
+            app.take_ipc_events(),
+            vec![IpcEvent::Ended {
+                id: "b".into(),
+                reason: "ttl".into()
+            }]
+        );
+        // API dimatikan → aktivitas berakhir & permintaan ditolak.
+        start(&mut app, "c", island_ipc::Priority::Normal, 70.0).unwrap();
+        let mut c = app.config.clone();
+        c.api.enabled = false;
+        app.apply_config(c, 71.0);
+        assert_eq!(
+            app.take_ipc_events(),
+            vec![IpcEvent::Ended {
+                id: "c".into(),
+                reason: "disabled".into()
+            }]
+        );
+        assert_eq!(
+            start(&mut app, "d", island_ipc::Priority::Normal, 72.0)
+                .unwrap_err()
+                .code,
+            ErrorCode::Disabled
+        );
+    }
+
+    #[test]
+    fn api_alert_uses_requested_duration() {
+        let mut app = App::new(Motion::default());
+        let kind = AlertKind::Custom {
+            title: "Halo".into(),
+            text: String::new(),
+            icon: None,
+            image: None,
+            tint: island_core::Color::WHITE,
+        };
+        app.ipc_alert(kind, 7.0, Vec::new(), 1.0).unwrap();
+        let a = app.alert.as_ref().unwrap();
+        assert!((a.until - 8.0).abs() < 1e-9);
     }
 }

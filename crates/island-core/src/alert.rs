@@ -1,5 +1,7 @@
 //! Alert/HUD sistem: tampil sebentar menggantikan presentasi biasa, lalu kembali.
 
+use crate::Color;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LockKey {
     Caps,
@@ -66,6 +68,14 @@ pub enum AlertKind {
         text: String,
         warning: bool,
     },
+    /// Alert dari API (app/skrip lain): banner bila ada `text`.
+    Custom {
+        title: String,
+        text: String,
+        icon: Option<crate::view::Glyph>,
+        image: Option<u64>,
+        tint: Color,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -90,6 +100,8 @@ impl AlertKind {
         match self {
             AlertKind::Unlocked => AlertSize::Small,
             AlertKind::Notification { .. } => AlertSize::Banner,
+            AlertKind::Custom { text, .. } if !text.is_empty() => AlertSize::Banner,
+            AlertKind::Custom { .. } => AlertSize::Large,
             AlertKind::Mic { .. } | AlertKind::KeyLock { .. } | AlertKind::Focus { .. } => AlertSize::Medium,
             _ => AlertSize::Large,
         }

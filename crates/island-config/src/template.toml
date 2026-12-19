@@ -92,3 +92,8 @@ high_contrast = "system"
 follow_text_size = true
 # Pengali ukuran teks tambahan, 0.85 – 1.3.
 text_scale = 1.0
+
+[api]
+# Izinkan app & skrip lain (milik user ini saja) menampilkan aktivitas dan alert di island
+# lewat named pipe \\.\pipe\dynamic-island-<USERNAME>. Lihat docs/api.md.
+enabled = true

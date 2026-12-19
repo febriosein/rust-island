@@ -3,10 +3,11 @@
 Island bergaya Dynamic Island iPhone untuk Windows 11, ditulis dengan Rust.
 Rencana lengkap ada di [PLAN.md](PLAN.md), keputusan arsitektur di [docs/adr](docs/adr).
 
-Status: **Fase 0–6 selesai** — engine island, Now Playing (Spotify, YouTube di browser, dan app
+Status: **Fase 0–7 selesai** — engine island, Now Playing (Spotify, YouTube di browser, dan app
 lain yang mendukung kontrol media Windows), HUD sistem, multi-aktivitas (timer, stopwatch,
 antrean, swipe), banner notifikasi & panggilan, indikator kamera/mikrofon, Focus, file shelf,
-serta aplikasi Settings, tray icon, autostart, bahasa Indonesia/Inggris, dan aksesibilitas.
+serta aplikasi Settings, tray icon, autostart, bahasa Indonesia/Inggris, aksesibilitas, dan API
+untuk app & skrip lain (named pipe + `islandctl`).
 
 ## Menjalankan
 
@@ -60,6 +61,27 @@ perubahan langsung berlaku tanpa tombol Simpan.
 Semua pengaturan tersimpan di `%APPDATA%\DynamicIsland\config.toml` (berkomentar, bisa diedit
 tangan; island memuat ulang saat file disimpan, dan file rusak tidak menghentikan island). Log
 ada di `%LOCALAPPDATA%\DynamicIsland\island.log`.
+
+### API untuk app & skrip
+
+Program milik Anda bisa menampilkan aktivitas sendiri (progress unduhan, build, skor, ojek, …) dan
+alert di island, lengkap dengan tombol yang mengirim event balik. Contoh dengan CLI:
+
+```powershell
+.\target\release\islandctl.exe start build --icon download --title "Build proyek" --progress 0.3 --text 30% --button stop:Hentikan
+```
+
+```powershell
+.\target\release\islandctl.exe update build --progress 0.8 --text 80%
+```
+
+```powershell
+.\target\release\islandctl.exe end build
+```
+
+Protokol lengkap (JSON per baris lewat named pipe `\\.\pipe\dynamic-island-<USERNAME>`, hanya bisa
+dibuka user yang sama) ada di [docs/api.md](docs/api.md); contoh PowerShell, Node.js, dan Python di
+[examples/api](examples/api). Bisa dimatikan di Settings → Umum.
 
 ### HUD sistem
 
@@ -117,11 +139,15 @@ Privasi:
 crates/island-anim       mesin spring analitik (Rust murni)
 crates/island-core       aktivitas, scheduler, bentuk, tampilan, scene, teks ID/EN (Rust murni)
 crates/island-config     skema config.toml, template, simpan tanpa merusak komentar, hotkey (Rust murni)
+crates/island-ipc        protokol API: tipe, validasi, batas (Rust murni)
 crates/island-providers  GSMTC (media), album art (WIC), level audio (WASAPI + FFT), HUD sistem,
                          notifikasi, privasi (ConsentStore), Focus, thumbnail file
 crates/island-app        jendela, renderer D3D11 + Direct2D, input, drag-and-drop & Bagikan,
-                         penyimpanan status, config + hot reload, tray, autostart, main loop
+                         penyimpanan status, config + hot reload, tray, autostart, server API,
+                         main loop
 crates/island-settings   aplikasi Settings (egui), exe terpisah
+crates/island-sdk        klien Rust untuk API + CLI islandctl
+examples/api/            contoh klien PowerShell, Node.js, Python
 spikes/                  probe (media, notifikasi, system-probe untuk HUD)
 docs/adr/                keputusan arsitektur & hasil pengukuran
 ```

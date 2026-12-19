@@ -32,6 +32,7 @@ pub struct Config {
     pub timer: Timer,
     pub hotkeys: Hotkeys,
     pub accessibility: Accessibility,
+    pub api: Api,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +320,19 @@ impl Default for Accessibility {
             follow_text_size: true,
             text_scale: 1.0,
         }
+    }
+}
+
+/// API eksternal (named pipe) untuk app & skrip lain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Api {
+    pub enabled: bool,
+}
+
+impl Default for Api {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 

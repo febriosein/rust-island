@@ -7,6 +7,11 @@ pub enum ActivityKind {
     Timer,
     /// Rak file sementara (drag file ke island).
     Shelf,
+    /// Aktivitas dari app/skrip lain lewat API (`handle` = nomor internal island).
+    External {
+        handle: u16,
+        buttons: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

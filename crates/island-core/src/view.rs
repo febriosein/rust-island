@@ -83,6 +83,8 @@ pub enum Glyph {
     Moon,
     /// Titik bulat penuh (indikator privasi).
     Dot,
+    Check,
+    Warning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +104,13 @@ pub enum Action {
     ShelfClear,
     /// Klik / seret file ke-n di shelf.
     ShelfFile(u8),
+    /// Tombol ke-`button` milik aktivitas API `handle`.
+    ExternalButton {
+        handle: u16,
+        button: u8,
+    },
+    /// Ketuk konten aktivitas API (event "tap" ke klien).
+    ExternalOpen(u16),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +149,10 @@ pub enum Content {
     /// Ikon baterai dengan isi sesuai level 0..1.
     Battery {
         level: f32,
+        color: Color,
+    },
+    /// Latar tombol berbentuk kapsul.
+    Pill {
         color: Color,
     },
 }
@@ -202,12 +215,18 @@ pub struct ViewModel<'a> {
     pub shelf: Option<&'a [ShelfFileView]>,
     /// Indikator privasi yang sedang aktif (kamera > layar > mikrofon).
     pub privacy: Option<PrivacyKind>,
+    /// Aktivitas dari API (app/skrip lain).
+    pub externals: &'a [ExternalView],
     pub alert: Option<&'a Alert>,
     /// Jam aplikasi (untuk animasi bertahap, mis. gembok membuka).
     pub now: f64,
 }
 
 impl ViewModel<'_> {
+    pub fn external(&self, handle: u16) -> Option<&ExternalView> {
+        self.externals.iter().find(|e| e.handle == handle)
+    }
+
     pub fn media_tint(&self) -> Color {
         self.media
             .and_then(|m| m.artwork.as_ref())
@@ -266,6 +285,11 @@ fn build_shape(p: Presentation, pill: Rect, target: &ShapeTarget, vm: &ViewModel
 }
 
 fn compact(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
+    if let ActivityKind::External { handle, .. } = kind {
+        return vm
+            .external(handle)
+            .map_or_else(Vec::new, |e| external_compact(e, r));
+    }
     if kind == ActivityKind::Shelf {
         return vm.shelf.map_or_else(Vec::new, |f| shelf_compact(f, r));
     }
@@ -305,6 +329,20 @@ fn compact(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
 }
 
 fn minimal(kind: ActivityKind, b: Rect, vm: &ViewModel) -> Vec<Node> {
+    if let ActivityKind::External { handle, .. } = kind {
+        return vm.external(handle).map_or_else(Vec::new, |e| {
+            let inner = b.inflate(-7.0);
+            slot_nodes(
+                ("x-min", handle),
+                &e.minimal,
+                inner,
+                b,
+                TextStyle::Mini,
+                Align::Center,
+                e.tint,
+            )
+        });
+    }
     if kind == ActivityKind::Shelf {
         return vec![Node::new(
             Key::of("shelf-icon"),
@@ -347,6 +385,11 @@ fn minimal(kind: ActivityKind, b: Rect, vm: &ViewModel) -> Vec<Node> {
 }
 
 fn expanded(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
+    if let ActivityKind::External { handle, .. } = kind {
+        return vm
+            .external(handle)
+            .map_or_else(Vec::new, |e| external_expanded(e, r));
+    }
     if kind == ActivityKind::Shelf {
         return vm.shelf.map_or_else(Vec::new, |f| shelf_expanded(f, r));
     }
@@ -797,6 +840,45 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
                 trailing("alert-status", app.clone(), Color::DIM, 110.0),
             ]
         }
+        AlertKind::Custom {
+            title,
+            text,
+            icon,
+            image,
+            tint,
+        } if !text.is_empty() => custom_banner(r, title, text, *icon, *image, *tint),
+        AlertKind::Custom {
+            title,
+            icon: glyph,
+            image,
+            tint,
+            ..
+        } => {
+            let mut nodes = Vec::new();
+            let frame = Rect::new(r.x + 13.0, r.y + 10.0, 20.0, 20.0);
+            match (image, glyph) {
+                (Some(id), _) => nodes.push(Node::new(
+                    Key::of("alert-icon"),
+                    frame,
+                    Content::Artwork {
+                        id: *id,
+                        corner: 0.22,
+                    },
+                )),
+                (None, Some(g)) => nodes.push(icon(*g, *tint)),
+                (None, None) => {}
+            }
+            let x = if nodes.is_empty() { r.x + pad } else { label_x };
+            nodes.push(text(
+                ("alert-custom", title),
+                Rect::new(x, r.y, r.right() - pad - x, r.h),
+                title.clone(),
+                TextStyle::Label,
+                Color::WHITE,
+                Align::Leading,
+            ));
+            nodes
+        }
         AlertKind::Notice { text, warning } => vec![
             icon(Glyph::Bell, if *warning { Color::ORANGE } else { Color::WHITE }),
             label(
@@ -1166,6 +1248,311 @@ fn shelf_expanded(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
     nodes
 }
 
+/// Satu wilayah aktivitas API yang siap digambar (lihat `island_ipc::Slot`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SlotView {
+    pub glyph: Option<Glyph>,
+    /// Id gambar (sudah diunggah renderer).
+    pub image: Option<u64>,
+    pub text: Option<String>,
+    /// 0..1 → cincin progress.
+    pub ring: Option<f32>,
+    pub color: Option<Color>,
+}
+
+impl SlotView {
+    pub fn is_empty(&self) -> bool {
+        self.glyph.is_none() && self.image.is_none() && self.text.is_none() && self.ring.is_none()
+    }
+}
+
+/// Aktivitas dari API, versi tampilan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExternalView {
+    pub handle: u16,
+    pub tint: Color,
+    pub compact_leading: SlotView,
+    pub compact_trailing: SlotView,
+    pub minimal: SlotView,
+    pub leading: SlotView,
+    pub trailing: SlotView,
+    pub title: String,
+    pub subtitle: String,
+    pub bottom_text: String,
+    pub progress: Option<f32>,
+    pub buttons: Vec<String>,
+}
+
+/// Node untuk satu slot: gambar, teks, cincin (+ ikon di dalamnya), atau ikon.
+fn slot_nodes(
+    key: impl Hash + Copy,
+    slot: &SlotView,
+    square: Rect,
+    text_frame: Rect,
+    style: TextStyle,
+    align: Align,
+    tint: Color,
+) -> Vec<Node> {
+    let color = slot.color.unwrap_or(tint);
+    if let Some(id) = slot.image {
+        return vec![Node::new(
+            Key::of((key, "img")),
+            square,
+            Content::Artwork { id, corner: 0.22 },
+        )];
+    }
+    if let Some(text) = &slot.text {
+        return vec![text_node(
+            (key, "txt"),
+            text_frame,
+            text.clone(),
+            style,
+            color,
+            align,
+        )];
+    }
+    let mut nodes = Vec::new();
+    if let Some(value) = slot.ring {
+        nodes.push(Node::new(
+            Key::of((key, "ring")),
+            square,
+            Content::Ring { value, color },
+        ));
+    }
+    if let Some(glyph) = slot.glyph {
+        let frame = if slot.ring.is_some() {
+            square.inflate(-square.w * 0.28)
+        } else {
+            square
+        };
+        let color = if slot.ring.is_some() { Color::WHITE } else { color };
+        nodes.push(Node::new(
+            Key::of((key, "icon")),
+            frame,
+            Content::Glyph {
+                glyph,
+                color,
+                background: None,
+            },
+        ));
+    }
+    nodes
+}
+
+fn text_node(key: impl Hash, frame: Rect, s: String, style: TextStyle, color: Color, align: Align) -> Node {
+    text(key, frame, s, style, color, align)
+}
+
+fn external_compact(e: &ExternalView, r: Rect) -> Vec<Node> {
+    let h = e.handle;
+    let mut nodes = slot_nodes(
+        ("x-cl", h),
+        &e.compact_leading,
+        Rect::new(r.x + 8.0, r.y + 6.0, 22.0, 22.0),
+        Rect::new(r.x + 12.0, r.y, 70.0, r.h),
+        TextStyle::Label,
+        Align::Leading,
+        e.tint,
+    );
+    nodes.extend(slot_nodes(
+        ("x-ct", h),
+        &e.compact_trailing,
+        Rect::new(r.right() - 12.0 - 22.0, r.y + 6.0, 22.0, 22.0),
+        Rect::new(r.right() - 14.0 - 120.0, r.y, 120.0, r.h),
+        TextStyle::Counter,
+        Align::Trailing,
+        e.tint,
+    ));
+    nodes
+}
+
+fn external_expanded(e: &ExternalView, r: Rect) -> Vec<Node> {
+    let h = e.handle;
+    let pad = 20.0;
+    let mut nodes = Vec::new();
+    let leading = Rect::new(r.x + pad, r.y + 18.0, 48.0, 48.0);
+    let text_x = if e.leading.is_empty() {
+        r.x + pad
+    } else {
+        let mut lead = slot_nodes(
+            ("x-el", h),
+            &e.leading,
+            leading,
+            Rect::new(leading.x, leading.y, 60.0, 48.0),
+            TextStyle::Title,
+            Align::Leading,
+            e.tint,
+        );
+        for n in &mut lead {
+            n.action = Some(Action::ExternalOpen(h));
+            // Ikon tunggal diberi latar bulat berwarna aksen (seperti ikon app di iPhone).
+            if let Content::Glyph {
+                background, color, ..
+            } = &mut n.content
+                && e.leading.ring.is_none()
+            {
+                *background = Some(color.with_alpha(0.18));
+            }
+        }
+        nodes.extend(lead);
+        leading.right() + 14.0
+    };
+    let trailing_w = if e.trailing.text.is_some() { 110.0 } else { 34.0 };
+    let text_right = if e.trailing.is_empty() {
+        r.right() - pad
+    } else {
+        nodes.extend(slot_nodes(
+            ("x-et", h),
+            &e.trailing,
+            Rect::new(r.right() - pad - 34.0, r.y + 20.0, 34.0, 34.0),
+            Rect::new(r.right() - pad - 110.0, r.y + 18.0, 110.0, 26.0),
+            TextStyle::Counter,
+            Align::Trailing,
+            e.tint,
+        ));
+        r.right() - pad - trailing_w - 10.0
+    };
+    let text_w = (text_right - text_x).max(20.0);
+    if !e.title.is_empty() {
+        nodes.push(
+            text(
+                ("x-title", h),
+                Rect::new(text_x, r.y + 20.0, text_w, 22.0),
+                e.title.clone(),
+                TextStyle::Title,
+                Color::WHITE,
+                Align::Leading,
+            )
+            .action(Some(Action::ExternalOpen(h))),
+        );
+    }
+    if !e.subtitle.is_empty() {
+        nodes.push(text(
+            ("x-sub", h),
+            Rect::new(text_x, r.y + 44.0, text_w, 20.0),
+            e.subtitle.clone(),
+            TextStyle::Subtitle,
+            Color::DIM,
+            Align::Leading,
+        ));
+    }
+    let row = r.y + 78.0;
+    match (e.progress, e.bottom_text.is_empty()) {
+        (Some(value), empty) => {
+            let text_w = if empty { 0.0 } else { 72.0 };
+            nodes.push(Node::new(
+                Key::of(("x-progress", h)),
+                Rect::new(r.x + pad, row, r.w - 2.0 * pad - text_w, 22.0),
+                Content::Progress { value, tint: e.tint },
+            ));
+            if !empty {
+                nodes.push(text(
+                    ("x-bottom", h),
+                    Rect::new(r.right() - pad - 64.0, row, 64.0, 22.0),
+                    e.bottom_text.clone(),
+                    TextStyle::Time,
+                    Color::DIM,
+                    Align::Trailing,
+                ));
+            }
+        }
+        (None, false) => nodes.push(text(
+            ("x-bottom", h),
+            Rect::new(r.x + pad, row, r.w - 2.0 * pad, 22.0),
+            e.bottom_text.clone(),
+            TextStyle::Body,
+            Color::DIM,
+            Align::Leading,
+        )),
+        (None, true) => {}
+    }
+    let n = e.buttons.len().min(3);
+    if n > 0 {
+        let gap = 10.0;
+        let w = (r.w - 2.0 * pad - gap * (n - 1) as f32) / n as f32;
+        let y = r.bottom() - 14.0 - 32.0;
+        for (i, label) in e.buttons.iter().take(3).enumerate() {
+            let frame = Rect::new(r.x + pad + i as f32 * (w + gap), y, w, 32.0);
+            nodes.push(
+                Node::new(
+                    Key::of(("x-btn", h, i)),
+                    frame,
+                    Content::Pill {
+                        color: e.tint.with_alpha(0.28),
+                    },
+                )
+                .action(Some(Action::ExternalButton {
+                    handle: h,
+                    button: i as u8,
+                })),
+            );
+            nodes.push(text(
+                ("x-btn-label", h, i),
+                frame,
+                label.clone(),
+                TextStyle::Label,
+                Color::WHITE,
+                Align::Center,
+            ));
+        }
+    }
+    nodes
+}
+
+/// Banner alert dari API: ikon/gambar 48 px, judul, teks.
+fn custom_banner(
+    r: Rect,
+    title: &str,
+    body: &str,
+    glyph: Option<Glyph>,
+    image: Option<u64>,
+    tint: Color,
+) -> Vec<Node> {
+    let pad = 14.0;
+    let art = Rect::new(r.x + pad, r.y + 14.0, 48.0, 48.0);
+    let mut nodes = Vec::new();
+    match (image, glyph) {
+        (Some(id), _) => nodes.push(Node::new(
+            Key::of("custom-icon"),
+            art,
+            Content::Artwork { id, corner: 0.22 },
+        )),
+        (None, Some(g)) => nodes.push(Node::new(
+            Key::of("custom-icon"),
+            art,
+            Content::Glyph {
+                glyph: g,
+                color: tint,
+                background: Some(tint.with_alpha(0.18)),
+            },
+        )),
+        (None, None) => {}
+    }
+    let x = if nodes.is_empty() {
+        r.x + pad + 4.0
+    } else {
+        art.right() + 12.0
+    };
+    let w = r.right() - pad - x;
+    nodes.push(text(
+        ("custom-title", title),
+        Rect::new(x, r.y + 16.0, w, 20.0),
+        title.to_string(),
+        TextStyle::Label,
+        Color::WHITE,
+        Align::Leading,
+    ));
+    nodes.push(text(
+        ("custom-body", body),
+        Rect::new(x, r.y + 38.0, w, 20.0),
+        body.to_string(),
+        TextStyle::Body,
+        Color::new(1.0, 1.0, 1.0, 0.75),
+        Align::Leading,
+    ));
+    nodes
+}
+
 fn artwork(m: &MediaSnapshot, frame: Rect, corner: f32, vm: &ViewModel) -> Node {
     match &m.artwork {
         Some(a) => Node::new(
@@ -1238,6 +1625,7 @@ mod tests {
             timer: None,
             shelf: None,
             privacy: None,
+            externals: &[],
             alert: None,
             now: 0.0,
         }
@@ -1394,6 +1782,7 @@ mod alert_tests {
                 timer: None,
                 shelf: None,
                 privacy: None,
+                externals: &[],
                 alert: Some(&alert),
                 now: 1.0,
             };
@@ -1425,6 +1814,7 @@ mod alert_tests {
                 timer: None,
                 shelf: None,
                 privacy: None,
+                externals: &[],
                 alert: Some(&alert),
                 now,
             };
@@ -1451,6 +1841,7 @@ mod alert_tests {
                 timer: None,
                 shelf: None,
                 privacy: None,
+                externals: &[],
                 alert: Some(&alert),
                 now: 0.0,
             };
@@ -1474,6 +1865,7 @@ mod timer_tests {
             timer: Some(t),
             shelf: None,
             privacy: None,
+            externals: &[],
             alert: None,
             now: 0.0,
         }
@@ -1557,6 +1949,7 @@ mod phase5_tests {
             timer: None,
             shelf: None,
             privacy: None,
+            externals: &[],
             alert: None,
             now: 1.0,
         }
@@ -1693,5 +2086,108 @@ mod phase5_tests {
         let e =
             ShapeTarget::for_presentation(Presentation::Expanded(ActivityKind::Media)).with_indicator(true);
         assert!(!e.indicator);
+    }
+}
+
+#[cfg(test)]
+mod phase7_tests {
+    use super::*;
+
+    fn ext(buttons: usize) -> ExternalView {
+        let slot = |g: Glyph| SlotView {
+            glyph: Some(g),
+            ..Default::default()
+        };
+        ExternalView {
+            handle: 3,
+            tint: Color::GREEN,
+            compact_leading: slot(Glyph::Tray),
+            compact_trailing: SlotView {
+                text: Some("100%".into()),
+                ..Default::default()
+            },
+            minimal: SlotView {
+                ring: Some(0.5),
+                glyph: Some(Glyph::Tray),
+                ..Default::default()
+            },
+            leading: slot(Glyph::Tray),
+            trailing: SlotView {
+                text: Some("62%".into()),
+                ..Default::default()
+            },
+            title: "Judul yang cukup panjang untuk dipotong".into(),
+            subtitle: "Subjudul".into(),
+            bottom_text: "2 menit".into(),
+            progress: Some(0.4),
+            buttons: (0..buttons).map(|i| format!("Tombol {i}")).collect(),
+        }
+    }
+
+    fn vm(externals: &[ExternalView]) -> ViewModel<'_> {
+        ViewModel {
+            media: None,
+            now_unix: 0.0,
+            scrub: None,
+            stopwatch: None,
+            timer: None,
+            shelf: None,
+            privacy: None,
+            externals,
+            alert: None,
+            now: 0.0,
+        }
+    }
+
+    #[test]
+    fn external_layouts_fit_and_expose_actions() {
+        for buttons in [0, 3] {
+            let list = [ext(buttons)];
+            let vm = vm(&list);
+            let kind = ActivityKind::External {
+                handle: 3,
+                buttons: buttons > 0,
+            };
+            for p in [Presentation::Compact(kind), Presentation::Expanded(kind)] {
+                let target = ShapeTarget::for_presentation(p);
+                let area = target.bounds().inflate(0.5);
+                let nodes = build(p, &target, &vm);
+                assert!(!nodes.is_empty());
+                for n in &nodes {
+                    let f = n.frame;
+                    assert!(
+                        area.contains(f.x, f.y) && area.contains(f.right(), f.bottom()),
+                        "{p:?} {:?} {f:?}",
+                        n.content
+                    );
+                }
+                if let Presentation::Expanded(_) = p {
+                    let pills = nodes
+                        .iter()
+                        .filter(|n| matches!(n.action, Some(Action::ExternalButton { .. })))
+                        .count();
+                    assert_eq!(pills, buttons);
+                    assert!(nodes.iter().any(|n| n.action == Some(Action::ExternalOpen(3))));
+                }
+            }
+        }
+        // Split: aktivitas API di lingkaran → cincin + ikon di dalamnya.
+        let list = [ext(0)];
+        let vm = vm(&list);
+        let p = Presentation::Split {
+            primary: ActivityKind::Timer,
+            secondary: ActivityKind::External {
+                handle: 3,
+                buttons: false,
+            },
+        };
+        let nodes = build(p, &ShapeTarget::for_presentation(p), &vm);
+        assert!(nodes.iter().any(|n| matches!(n.content, Content::Ring { .. })));
+        // Handle tidak dikenal → kosong, tidak panic.
+        let p = Presentation::Compact(ActivityKind::External {
+            handle: 99,
+            buttons: false,
+        });
+        assert!(build(p, &ShapeTarget::for_presentation(p), &vm).is_empty());
     }
 }

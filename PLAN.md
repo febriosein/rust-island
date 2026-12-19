@@ -1,7 +1,7 @@
 # Plan Proyek: Dynamic Island untuk Windows (Rust)
 
 > Status: **v1.1** · Dibuat: 19 Desember 2026 · Nama kerja: `dynamicrust`
-> · **Fase 0–6 selesai** (lihat hasil di [Roadmap](#8-roadmap-per-fase) dan `docs/adr/`)
+> · **Fase 0–7 selesai** (lihat hasil di [Roadmap](#8-roadmap-per-fase) dan `docs/adr/`)
 >
 > Tujuan: membuat "island" bergaya Dynamic Island iPhone untuk Windows 11, ditulis 100% dengan Rust,
 > dengan fitur selengkap mungkin dan animasi yang sama halusnya dengan iPhone.
@@ -491,10 +491,10 @@ dynamicrust/
 │  ├─ island-render/          # D3D11, DXGI, DComp, D2D, DirectWrite, WIC, shader SDF
 │  ├─ island-platform/        # jendela, hit-test, DPI, monitor, fullscreen, hotkey, input
 │  ├─ island-providers/       # media, audio, volume, power, network, session, notifikasi, privasi, timer, shelf
-│  ├─ island-ipc/             # server named pipe + protokol
+│  ├─ island-ipc/             # protokol API (tipe, validasi, batas); server ada di island-app
 │  ├─ island-config/          # skema config, load/save, hot reload
 │  ├─ island-settings/        # UI Settings (egui), exe terpisah island-settings.exe
-│  └─ island-sdk/             # library klien + CLI `island`
+│  └─ island-sdk/             # library klien + CLI `islandctl`
 ├─ shaders/island.hlsl
 ├─ tools/anim-lab/            # alat dev: slider parameter spring + slow motion 0,1x
 ├─ assets/                    # ikon app, ikon animasi
@@ -505,7 +505,8 @@ dynamicrust/
 `island-core` dan `island-anim` sengaja **tanpa dependensi Windows** agar bisa di-unit-test cepat.
 
 > **Kondisi saat ini (setelah Fase 6):** crate yang ada: `island-anim`, `island-core`,
-> `island-config`, `island-providers`, `island-app`, `island-settings`, plus `spikes/`. Renderer
+> `island-config`, `island-ipc`, `island-providers`, `island-app`, `island-settings`, `island-sdk`,
+> plus `spikes/` dan `examples/api/`. Renderer
 > dan lapisan platform masih modul di `island-app` (pemecahan ditunda; Settings tidak
 > membutuhkannya karena memakai egui).
 >
@@ -706,6 +707,20 @@ setelah login, tema kontras tinggi & "Text size" Windows, instance kedua membuka
 
 Server named pipe, protokol berversi, `island-sdk` + CLI, contoh PowerShell/Python/Node, keamanan
 (ACL per-user, batas ukuran, rate limit).
+
+**✅ Hasil Fase 7 (19 Des 2026)** — detail di [ADR 0012](docs/adr/0012-api-eksternal.md), referensi di [docs/api.md](docs/api.md):
+
+| Bagian | Status |
+|---|---|
+| Protokol v1 JSON per baris (`island-ipc`): start/update/end/list, alert, subscribe + event | ✅ |
+| Wilayah ala Live Activity (compact, minimal, expanded + progress + 3 tombol), gambar PNG/JPEG | ✅ |
+| Server named pipe overlapped I/O, DACL per user, tolak klien jaringan, first-instance | ✅ |
+| Batas: 8 koneksi, 8 aktivitas, 512 KB/pesan, 256 KB/gambar, 30 pesan/dtk, TTL | ✅ |
+| SDK Rust (`island-sdk`) + CLI | ✅ CLI bernama `islandctl` (bukan `island`) |
+| Contoh PowerShell, Node, Python | ✅ (Python belum dijalankan) |
+| Sakelar di Settings (`[api] enabled`) | ✅ |
+
+125 unit test + 1 doctest lulus. Uji nyata: islandctl, tombol → event, contoh PowerShell & Node berjalan penuh.
 
 ### Fase 8 — Polish & rilis (M)
 

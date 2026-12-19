@@ -11,6 +11,7 @@ publish = false
 island-anim = { path = "crates/island-anim" }
 island-config = { path = "crates/island-config" }
 island-core = { path = "crates/island-core" }
+island-ipc = { path = "crates/island-ipc" }
 island-providers = { path = "crates/island-providers" }
 anyhow = "1"
 windows = "0.101"
