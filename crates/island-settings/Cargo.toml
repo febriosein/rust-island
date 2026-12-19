@@ -1,0 +1,25 @@
+[package]
+name = "island-settings"
+description = "Aplikasi Settings island (egui): mengedit config.toml, island menerapkannya langsung"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "island-settings"
+path = "src/main.rs"
+
+[dependencies]
+island-config.workspace = true
+eframe = "0.38"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]

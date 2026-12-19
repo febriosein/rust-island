@@ -1,0 +1,142 @@
+//! Membuka / memunculkan aplikasi sumber media (klik album art di island).
+
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
+
+/// Nama yang ramah dari AppUserModelId GSMTC.
+pub fn display_name(app_id: &str) -> String {
+    let base = app_id.rsplit('!').next().unwrap_or(app_id);
+    let base = base.rsplit('\\').next().unwrap_or(base);
+    let base = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base);
+    let lower = base.to_ascii_lowercase();
+    let known = [
+        ("msedge", "Microsoft Edge"),
+        ("chrome", "Chrome"),
+        ("firefox", "Firefox"),
+        ("spotify", "Spotify"),
+        ("microsoft.zunemusic", "Media Player"),
+        ("vlc", "VLC"),
+    ];
+    for (k, v) in known {
+        if lower.contains(k) {
+            return v.to_string();
+        }
+    }
+    base.split('.').next_back().unwrap_or(base).to_string()
+}
+
+fn exe_name(app_id: &str) -> Option<String> {
+    if app_id.contains('!') {
+        return None; // aplikasi terpaket → lewat shell:AppsFolder
+    }
+    let base = app_id.rsplit('\\').next().unwrap_or(app_id);
+    Some(if base.to_ascii_lowercase().ends_with(".exe") {
+        base.to_string()
+    } else {
+        format!("{base}.exe")
+    })
+}
+
+struct Search {
+    exe: String,
+    found: Option<HWND>,
+}
+
+fn process_exe(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(process);
+        ok.ok()?;
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit('\\').next().map(str::to_string)
+    }
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    unsafe {
+        let search = &mut *(lparam.0 as *mut Search);
+        let usable = IsWindowVisible(hwnd).as_bool()
+            && GetWindow(hwnd, GW_OWNER).is_err()
+            && GetWindowTextLengthW(hwnd) > 0
+            && (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0) == 0;
+        if usable && process_exe(hwnd).is_some_and(|e| e.eq_ignore_ascii_case(&search.exe)) {
+            search.found = Some(hwnd);
+            return BOOL(0); // berhenti: EnumWindows berurutan dari yang paling atas
+        }
+        BOOL(1)
+    }
+}
+
+/// Munculkan jendela aplikasi sumber; jika tidak ketemu, buka lewat shell.
+/// Harus dipanggil dari proses yang baru menerima input (klik) agar boleh mengambil fokus.
+pub fn activate(app_id: &str) {
+    if let Some(exe) = exe_name(app_id) {
+        let mut search = Search { exe, found: None };
+        unsafe {
+            let _ = EnumWindows(Some(enum_proc), LPARAM(&mut search as *mut Search as isize));
+            if let Some(hwnd) = search.found {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+                return;
+            }
+        }
+    }
+    let target = HSTRING::from(format!("shell:AppsFolder\\{app_id}"));
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &target,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn friendly_names() {
+        assert_eq!(display_name("Spotify.exe"), "Spotify");
+        assert_eq!(display_name("Chrome"), "Chrome");
+        assert_eq!(display_name("MSEdge"), "Microsoft Edge");
+        assert_eq!(
+            display_name("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"),
+            "Spotify"
+        );
+        assert_eq!(
+            display_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
+            "Media Player"
+        );
+        assert_eq!(display_name("foobar2000.exe"), "foobar2000");
+    }
+
+    #[test]
+    fn exe_guess() {
+        assert_eq!(exe_name("Chrome").as_deref(), Some("Chrome.exe"));
+        assert_eq!(exe_name("Spotify.exe").as_deref(), Some("Spotify.exe"));
+        assert_eq!(exe_name("X.Y_abc!App"), None);
+    }
+}

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "spikes/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+island-anim = { path = "crates/island-anim" }
+island-config = { path = "crates/island-config" }
+island-core = { path = "crates/island-core" }
+island-providers = { path = "crates/island-providers" }
+anyhow = "1"
+windows = "0.101"
+windows-core = "0.101"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

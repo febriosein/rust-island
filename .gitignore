@@ -1,0 +1,7 @@
+/target
+/packaging/**/out/
+*.msix
+*.pfx
+*.pdb
+.vs/
+.idea/

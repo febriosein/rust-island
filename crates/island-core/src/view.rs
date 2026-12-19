@@ -1,0 +1,1697 @@
+//! Tampilan (view) tiap aktivitas: fungsi murni dari data → daftar node berposisi.
+//!
+//! Setiap node punya `Key`. Node dengan key sama di dua tampilan (mis. album art di compact
+//! dan expanded) dianimasikan berpindah & membesar (matched geometry); key yang memuat
+//! identitas konten (mis. judul + id lagu) membuat konten lama memudar dan yang baru masuk.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use crate::color::vivid_tint;
+use crate::i18n;
+use crate::shape::INDICATOR_W;
+use crate::{
+    ActivityKind, Alert, AlertKind, Color, LockKey, MediaSnapshot, Presentation, PrivacyKind, Rect,
+    ShapeTarget, format,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Key(pub u64);
+
+impl Key {
+    pub fn of(v: impl Hash) -> Key {
+        let mut h = DefaultHasher::new();
+        v.hash(&mut h);
+        Key(h.finish())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextStyle {
+    Title,
+    Subtitle,
+    Time,
+    BigTime,
+    Label,
+    Counter,
+    Body,
+    Mini,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Leading,
+    Center,
+    Trailing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Glyph {
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Stop,
+    Stopwatch,
+    Music,
+    SpeakerMute,
+    Speaker0,
+    Speaker1,
+    Speaker2,
+    Speaker3,
+    Sun,
+    Mic,
+    MicOff,
+    Headphones,
+    Bolt,
+    Leaf,
+    Wifi,
+    WifiOff,
+    Ethernet,
+    LockClosed,
+    LockOpen,
+    CapsLock,
+    NumLock,
+    Close,
+    Repeat,
+    Bell,
+    Phone,
+    Tray,
+    Share,
+    Camera,
+    Document,
+    Screen,
+    Moon,
+    /// Titik bulat penuh (indikator privasi).
+    Dot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    MediaToggle,
+    MediaNext,
+    MediaPrevious,
+    MediaSeek,
+    OpenSource,
+    StopwatchToggle,
+    StopwatchStop,
+    TimerToggle,
+    TimerCancel,
+    TimerRepeat,
+    OpenNotification,
+    ShelfShare,
+    ShelfClear,
+    /// Klik / seret file ke-n di shelf.
+    ShelfFile(u8),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Text {
+        text: String,
+        style: TextStyle,
+        color: Color,
+        align: Align,
+        marquee: bool,
+    },
+    /// Album art; `corner` = rasio radius terhadap lebar (0.5 = lingkaran).
+    Artwork {
+        id: u64,
+        corner: f32,
+    },
+    Glyph {
+        glyph: Glyph,
+        color: Color,
+        background: Option<Color>,
+    },
+    /// Visualizer bar; tinggi bar diambil renderer dari level audio.
+    Bars {
+        tint: Color,
+        active: bool,
+    },
+    Progress {
+        value: f32,
+        tint: Color,
+    },
+    /// Cincin progress (timer): `value` = sisa 0..1, digambar searah jarum jam dari atas.
+    Ring {
+        value: f32,
+        color: Color,
+    },
+    /// Ikon baterai dengan isi sesuai level 0..1.
+    Battery {
+        level: f32,
+        color: Color,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub key: Key,
+    pub frame: Rect,
+    pub content: Content,
+    pub action: Option<Action>,
+}
+
+impl Node {
+    fn new(key: Key, frame: Rect, content: Content) -> Self {
+        Self {
+            key,
+            frame,
+            content,
+            action: None,
+        }
+    }
+
+    fn action(mut self, action: Option<Action>) -> Self {
+        self.action = action;
+        self
+    }
+}
+
+/// Satu file di shelf.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShelfFileView {
+    /// Id gambar ikon/thumbnail (juga identitas file).
+    pub id: u64,
+    pub name: String,
+    pub has_icon: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimerView {
+    pub remaining: f64,
+    /// Sisa sebagai fraksi 0..1.
+    pub fraction: f32,
+    pub running: bool,
+    pub ringing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StopwatchView {
+    pub elapsed: f64,
+    pub running: bool,
+}
+
+pub struct ViewModel<'a> {
+    pub media: Option<&'a MediaSnapshot>,
+    pub now_unix: f64,
+    /// Nilai 0..1 saat user menggeser progress bar.
+    pub scrub: Option<f32>,
+    pub stopwatch: Option<StopwatchView>,
+    pub timer: Option<TimerView>,
+    pub shelf: Option<&'a [ShelfFileView]>,
+    /// Indikator privasi yang sedang aktif (kamera > layar > mikrofon).
+    pub privacy: Option<PrivacyKind>,
+    pub alert: Option<&'a Alert>,
+    /// Jam aplikasi (untuk animasi bertahap, mis. gembok membuka).
+    pub now: f64,
+}
+
+impl ViewModel<'_> {
+    pub fn media_tint(&self) -> Color {
+        self.media
+            .and_then(|m| m.artwork.as_ref())
+            .map_or(Color::WHITE, |a| vivid_tint(a.dominant))
+    }
+}
+
+pub const BARS_W: f32 = 25.0;
+const ART_CORNER: f32 = 0.27;
+
+pub fn build(p: Presentation, target: &ShapeTarget, vm: &ViewModel) -> Vec<Node> {
+    let pill = target.pill_rect();
+    if !target.indicator {
+        return build_shape(p, pill, target, vm);
+    }
+    // Titik privasi di ujung kanan pil (seperti indikator kamera/mikrofon iPhone); konten
+    // compact memakai sisa lebarnya.
+    let content = Rect::new(pill.x, pill.y, pill.w - INDICATOR_W, pill.h);
+    let mut nodes = build_shape(p, content, target, vm);
+    if let Some(kind) = vm.privacy {
+        nodes.push(Node::new(
+            Key::of("privacy-dot"),
+            Rect::new(pill.right() - INDICATOR_W - 2.0, pill.center_y() - 4.0, 8.0, 8.0),
+            Content::Glyph {
+                glyph: Glyph::Dot,
+                color: privacy_color(kind),
+                background: None,
+            },
+        ));
+    }
+    nodes
+}
+
+pub fn privacy_color(kind: PrivacyKind) -> Color {
+    match kind {
+        PrivacyKind::Camera => Color::GREEN,
+        PrivacyKind::Microphone => Color::ORANGE,
+        PrivacyKind::Screen => Color::RED,
+    }
+}
+
+fn build_shape(p: Presentation, pill: Rect, target: &ShapeTarget, vm: &ViewModel) -> Vec<Node> {
+    match p {
+        Presentation::Hidden | Presentation::Idle => Vec::new(),
+        Presentation::Compact(kind) => compact(kind, pill, vm),
+        Presentation::Split { primary, secondary } => {
+            let mut nodes = compact(primary, pill, vm);
+            if let Some(b) = target.bubble_rect() {
+                nodes.extend(minimal(secondary, b, vm));
+            }
+            nodes
+        }
+        Presentation::Expanded(kind) => expanded(kind, pill, vm),
+        Presentation::Alert(_) => vm.alert.map_or_else(Vec::new, |a| alert_nodes(a, pill, vm.now)),
+    }
+}
+
+fn compact(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
+    if kind == ActivityKind::Shelf {
+        return vm.shelf.map_or_else(Vec::new, |f| shelf_compact(f, r));
+    }
+    if kind == ActivityKind::Timer {
+        return vm.timer.map_or_else(Vec::new, |t| timer_compact(t, r));
+    }
+    match (kind, vm.media, vm.stopwatch) {
+        (ActivityKind::Media, Some(m), _) => vec![
+            artwork(m, Rect::new(r.x + 6.0, r.y + 5.0, 24.0, 24.0), ART_CORNER, vm),
+            bars(
+                vm,
+                Rect::new(r.right() - 14.0 - BARS_W, r.y + 9.0, BARS_W, 16.0),
+                m.is_playing(),
+            ),
+        ],
+        (ActivityKind::Stopwatch, _, Some(sw)) => vec![
+            Node::new(
+                Key::of("sw-icon"),
+                Rect::new(r.x + 10.0, r.y + 7.0, 20.0, 20.0),
+                Content::Glyph {
+                    glyph: Glyph::Stopwatch,
+                    color: Color::ORANGE,
+                    background: None,
+                },
+            ),
+            text(
+                "sw-time",
+                Rect::new(r.right() - 14.0 - 96.0, r.y, 96.0, r.h),
+                format::clock(sw.elapsed),
+                TextStyle::Counter,
+                Color::ORANGE,
+                Align::Trailing,
+            ),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn minimal(kind: ActivityKind, b: Rect, vm: &ViewModel) -> Vec<Node> {
+    if kind == ActivityKind::Shelf {
+        return vec![Node::new(
+            Key::of("shelf-icon"),
+            Rect::new(b.x + 8.0, b.y + 8.0, b.w - 16.0, b.h - 16.0),
+            Content::Glyph {
+                glyph: Glyph::Tray,
+                color: Color::WHITE,
+                background: None,
+            },
+        )];
+    }
+    if kind == ActivityKind::Timer {
+        return vm.timer.map_or_else(Vec::new, |t| {
+            vec![ring(
+                "timer-ring",
+                Rect::new(b.x + 5.0, b.y + 5.0, b.w - 10.0, b.h - 10.0),
+                t,
+            )]
+        });
+    }
+    match (kind, vm.media, vm.stopwatch) {
+        (ActivityKind::Media, Some(m), _) => {
+            vec![artwork(
+                m,
+                Rect::new(b.x + 4.0, b.y + 4.0, b.w - 8.0, b.h - 8.0),
+                0.5,
+                vm,
+            )]
+        }
+        (ActivityKind::Stopwatch, _, Some(sw)) => vec![text(
+            "sw-mini",
+            b,
+            format::clock(sw.elapsed),
+            TextStyle::Mini,
+            Color::ORANGE,
+            Align::Center,
+        )],
+        _ => Vec::new(),
+    }
+}
+
+fn expanded(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
+    if kind == ActivityKind::Shelf {
+        return vm.shelf.map_or_else(Vec::new, |f| shelf_expanded(f, r));
+    }
+    if kind == ActivityKind::Timer {
+        return vm.timer.map_or_else(Vec::new, |t| timer_expanded(t, r));
+    }
+    match (kind, vm.media, vm.stopwatch) {
+        (ActivityKind::Media, Some(m), _) => media_expanded(m, r, vm),
+        (ActivityKind::Stopwatch, _, Some(sw)) => stopwatch_expanded(sw, r),
+        _ => Vec::new(),
+    }
+}
+
+fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
+    let pad = 20.0;
+    let track = m.track_key();
+    let art = Rect::new(r.x + pad, r.y + pad, 56.0, 56.0);
+    let bars_rect = Rect::new(r.right() - pad - BARS_W, r.y + pad + 4.0, BARS_W, 18.0);
+    let text_x = art.right() + 14.0;
+    let text_w = bars_rect.x - 12.0 - text_x;
+
+    let mut nodes = vec![
+        artwork(m, art, ART_CORNER, vm).action(Some(Action::OpenSource)),
+        bars(vm, bars_rect, m.is_playing()),
+        text(
+            ("title", track),
+            Rect::new(text_x, r.y + pad + 6.0, text_w, 22.0),
+            m.title.clone(),
+            TextStyle::Title,
+            Color::WHITE,
+            Align::Leading,
+        )
+        .marquee(),
+        text(
+            ("artist", track),
+            Rect::new(text_x, r.y + pad + 30.0, text_w, 20.0),
+            if m.artist.is_empty() {
+                m.app_name.clone()
+            } else {
+                m.artist.clone()
+            },
+            TextStyle::Subtitle,
+            Color::DIM,
+            Align::Leading,
+        ),
+    ];
+
+    // Baris progress (disembunyikan untuk siaran langsung tanpa durasi).
+    let row_y = art.bottom() + 16.0;
+    if m.duration > 0.0 {
+        let pos = vm
+            .scrub
+            .map_or_else(|| m.position_at(vm.now_unix), |s| s as f64 * m.duration);
+        let time_w = 48.0;
+        let bar_x = r.x + pad + time_w + 6.0;
+        let bar_w = r.w - 2.0 * (pad + time_w + 6.0);
+        nodes.push(text(
+            "elapsed",
+            Rect::new(r.x + pad, row_y, time_w, 16.0),
+            format::clock(pos),
+            TextStyle::Time,
+            Color::DIM,
+            Align::Leading,
+        ));
+        nodes.push(
+            Node::new(
+                Key::of("progress"),
+                Rect::new(bar_x, row_y, bar_w, 16.0),
+                Content::Progress {
+                    value: (pos / m.duration) as f32,
+                    tint: Color::WHITE,
+                },
+            )
+            .action(m.can_seek.then_some(Action::MediaSeek)),
+        );
+        nodes.push(text(
+            "remaining",
+            Rect::new(r.right() - pad - time_w, row_y, time_w, 16.0),
+            format::remaining(pos, m.duration),
+            TextStyle::Time,
+            Color::DIM,
+            Align::Trailing,
+        ));
+    }
+
+    // Kontrol.
+    let cy = r.bottom() - pad - 18.0;
+    let cx = r.center_x();
+    let button = |key: &'static str, glyph: Glyph, x: f32, size: f32, enabled: bool, action: Action| {
+        Node::new(
+            Key::of((key, glyph as u8)),
+            Rect::new(x - size / 2.0, cy - size / 2.0, size, size),
+            Content::Glyph {
+                glyph,
+                color: if enabled { Color::WHITE } else { Color::DISABLED },
+                background: None,
+            },
+        )
+        .action(enabled.then_some(action))
+    };
+    nodes.push(button(
+        "prev",
+        Glyph::Previous,
+        cx - 76.0,
+        38.0,
+        m.can_previous,
+        Action::MediaPrevious,
+    ));
+    let glyph = if m.is_playing() { Glyph::Pause } else { Glyph::Play };
+    nodes.push(button(
+        "toggle",
+        glyph,
+        cx,
+        46.0,
+        m.can_toggle,
+        Action::MediaToggle,
+    ));
+    nodes.push(button(
+        "next",
+        Glyph::Next,
+        cx + 76.0,
+        38.0,
+        m.can_next,
+        Action::MediaNext,
+    ));
+    nodes
+}
+
+fn stopwatch_expanded(sw: StopwatchView, r: Rect) -> Vec<Node> {
+    let pad = 22.0;
+    let cy = r.y + r.h / 2.0 + 2.0;
+    let size = 50.0;
+    let stop_x = r.right() - pad - size;
+    let toggle_x = stop_x - 12.0 - size;
+    let toggle_glyph = if sw.running { Glyph::Pause } else { Glyph::Play };
+    vec![
+        text(
+            "sw-label",
+            Rect::new(r.x + pad, r.y + 18.0, 200.0, 18.0),
+            i18n::s().stopwatch.into(),
+            TextStyle::Label,
+            Color::DIM,
+            Align::Leading,
+        ),
+        text(
+            "sw-big",
+            Rect::new(r.x + pad, r.y + 38.0, toggle_x - r.x - pad, 58.0),
+            format::stopwatch(sw.elapsed),
+            TextStyle::BigTime,
+            Color::WHITE,
+            Align::Leading,
+        ),
+        Node::new(
+            Key::of(("sw-toggle", toggle_glyph as u8)),
+            Rect::new(toggle_x, cy - size / 2.0, size, size),
+            Content::Glyph {
+                glyph: toggle_glyph,
+                color: Color::ORANGE,
+                background: Some(Color::ORANGE.with_alpha(0.22)),
+            },
+        )
+        .action(Some(Action::StopwatchToggle)),
+        Node::new(
+            Key::of("sw-stop"),
+            Rect::new(stop_x, cy - size / 2.0, size, size),
+            Content::Glyph {
+                glyph: Glyph::Stop,
+                color: Color::RED,
+                background: Some(Color::RED.with_alpha(0.22)),
+            },
+        )
+        .action(Some(Action::StopwatchStop)),
+    ]
+}
+
+/// Jeda sebelum gembok terbuka pada alert unlock (ala Face ID).
+pub const UNLOCK_STAGE: f64 = 0.35;
+
+fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
+    let pad = 14.0;
+    let icon = |glyph: Glyph, color: Color| {
+        Node::new(
+            Key::of(("alert-icon", glyph as u8)),
+            Rect::new(r.x + 13.0, r.y + 10.0, 20.0, 20.0),
+            Content::Glyph {
+                glyph,
+                color,
+                background: None,
+            },
+        )
+    };
+    let label_x = r.x + 42.0;
+    let label = |key: &dyn Fn() -> Key, s: String, color: Color, right: f32| Node {
+        key: key(),
+        frame: Rect::new(label_x, r.y, (right - label_x).max(10.0), r.h),
+        content: Content::Text {
+            text: s,
+            style: TextStyle::Label,
+            color,
+            align: Align::Leading,
+            marquee: false,
+        },
+        action: None,
+    };
+    let trailing = |key: &'static str, s: String, color: Color, w: f32| {
+        text(
+            key,
+            Rect::new(r.right() - pad - w, r.y, w, r.h),
+            s,
+            TextStyle::Label,
+            color,
+            Align::Trailing,
+        )
+    };
+    let percent = |v: f32| format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as i32);
+    let level_bar = |value: f32| {
+        Node::new(
+            Key::of("alert-level"),
+            Rect::new(label_x, r.y + 12.0, r.right() - pad - 46.0 - 8.0 - label_x, 16.0),
+            Content::Progress {
+                value,
+                tint: Color::WHITE,
+            },
+        )
+    };
+    let battery = |level: f32, color: Color| {
+        Node::new(
+            Key::of("alert-battery"),
+            Rect::new(r.right() - pad - 27.0, r.center_y() - 6.5, 27.0, 13.0),
+            Content::Battery { level, color },
+        )
+    };
+    let battery_text = |s: String, color: Color| {
+        text(
+            "alert-value",
+            Rect::new(r.right() - pad - 27.0 - 6.0 - 44.0, r.y, 44.0, r.h),
+            s,
+            TextStyle::Label,
+            color,
+            Align::Trailing,
+        )
+    };
+
+    match &a.kind {
+        AlertKind::Volume { level, muted } => {
+            let value = if *muted { 0.0 } else { *level };
+            let glyph = match value {
+                _ if *muted => Glyph::SpeakerMute,
+                v if v <= 0.001 => Glyph::Speaker0,
+                v if v < 0.34 => Glyph::Speaker1,
+                v if v < 0.67 => Glyph::Speaker2,
+                _ => Glyph::Speaker3,
+            };
+            vec![
+                icon(glyph, Color::WHITE),
+                level_bar(value),
+                trailing("alert-value", percent(value), Color::DIM, 46.0),
+            ]
+        }
+        AlertKind::Brightness { level } => vec![
+            icon(Glyph::Sun, Color::WHITE),
+            level_bar(*level),
+            trailing("alert-value", percent(*level), Color::DIM, 46.0),
+        ],
+        AlertKind::Mic { muted } => {
+            let (glyph, color, s) = if *muted {
+                (Glyph::MicOff, Color::RED, i18n::s().mic_muted)
+            } else {
+                (Glyph::Mic, Color::WHITE, i18n::s().mic_on)
+            };
+            vec![
+                icon(glyph, color),
+                label(
+                    &|| Key::of(("alert-label", *muted)),
+                    s.into(),
+                    Color::WHITE,
+                    r.right() - pad,
+                ),
+            ]
+        }
+        AlertKind::OutputDevice { name, headphones } => {
+            let (glyph, status) = if *headphones {
+                (Glyph::Headphones, i18n::s().device_connected)
+            } else {
+                (Glyph::Speaker3, i18n::s().device_active)
+            };
+            vec![
+                icon(glyph, Color::WHITE),
+                label(
+                    &|| Key::of(("alert-label", name)),
+                    name.clone(),
+                    Color::WHITE,
+                    r.right() - pad - 80.0 - 8.0,
+                ),
+                trailing("alert-status", status.into(), Color::GREEN, 80.0),
+            ]
+        }
+        AlertKind::Power { charging, percent: p } => {
+            let level = p.map_or(1.0, |v| v as f32 / 100.0);
+            let (color, s) = if *charging {
+                (Color::GREEN, i18n::s().charging)
+            } else {
+                (Color::WHITE, i18n::s().not_charging)
+            };
+            let mut nodes = vec![
+                icon(Glyph::Bolt, if *charging { Color::GREEN } else { Color::DIM }),
+                label(
+                    &|| Key::of(("alert-label", *charging)),
+                    s.into(),
+                    Color::WHITE,
+                    r.right() - pad - 80.0,
+                ),
+                battery(level, color),
+            ];
+            if let Some(v) = p {
+                nodes.push(battery_text(format!("{v}%"), color));
+            }
+            nodes
+        }
+        AlertKind::LowBattery { percent: p } => vec![
+            label(
+                &|| Key::of("alert-label-low"),
+                i18n::s().low_battery.into(),
+                Color::RED,
+                r.right() - pad - 80.0,
+            ),
+            battery(*p as f32 / 100.0, Color::RED),
+            battery_text(format!("{p}%"), Color::RED),
+        ]
+        .into_iter()
+        .map(|mut n| {
+            // Tanpa ikon: label mulai dari kiri.
+            if let Content::Text { .. } = n.content
+                && n.key == Key::of("alert-label-low")
+            {
+                n.frame.x = r.x + pad + 4.0;
+                n.frame.w += 42.0 - pad - 4.0;
+            }
+            n
+        })
+        .collect(),
+        AlertKind::EnergySaver { on } => {
+            let (color, s) = if *on {
+                (Color::ORANGE, i18n::s().energy_saver_on)
+            } else {
+                (Color::DIM, i18n::s().energy_saver_off)
+            };
+            vec![
+                icon(Glyph::Leaf, color),
+                label(
+                    &|| Key::of(("alert-label", *on)),
+                    s.into(),
+                    Color::WHITE,
+                    r.right() - pad,
+                ),
+            ]
+        }
+        AlertKind::Network {
+            connected,
+            wifi,
+            name,
+        } => {
+            let glyph = match (*connected, *wifi) {
+                (true, true) => Glyph::Wifi,
+                (true, false) => Glyph::Ethernet,
+                (false, _) => Glyph::WifiOff,
+            };
+            let (title, status, color) = if *connected {
+                (
+                    if name.is_empty() {
+                        i18n::s().network.to_string()
+                    } else {
+                        name.clone()
+                    },
+                    i18n::s().connected,
+                    Color::GREEN,
+                )
+            } else {
+                (i18n::s().internet.to_string(), i18n::s().disconnected, Color::RED)
+            };
+            vec![
+                icon(glyph, if *connected { Color::WHITE } else { Color::RED }),
+                label(
+                    &|| Key::of(("alert-label", &title)),
+                    title.clone(),
+                    Color::WHITE,
+                    r.right() - pad - 84.0 - 8.0,
+                ),
+                trailing("alert-status", status.into(), color, 84.0),
+            ]
+        }
+        AlertKind::Unlocked => {
+            let open = now - a.since >= UNLOCK_STAGE;
+            let mut nodes = vec![icon(
+                if open { Glyph::LockOpen } else { Glyph::LockClosed },
+                Color::WHITE,
+            )];
+            if open {
+                nodes.push(label(
+                    &|| Key::of("alert-unlocked"),
+                    i18n::s().unlocked.into(),
+                    Color::WHITE,
+                    r.right() - pad,
+                ));
+            }
+            nodes
+        }
+        AlertKind::KeyLock { key, on } => {
+            let (glyph, name) = match key {
+                LockKey::Caps => (Glyph::CapsLock, "Caps Lock"),
+                LockKey::Num => (Glyph::NumLock, "Num Lock"),
+            };
+            let state = if *on { i18n::s().on } else { i18n::s().off };
+            vec![
+                icon(glyph, if *on { Color::WHITE } else { Color::DIM }),
+                label(
+                    &|| Key::of(("alert-label", *on)),
+                    format!("{name} {state}"),
+                    Color::WHITE,
+                    r.right() - pad,
+                ),
+            ]
+        }
+        AlertKind::Notification {
+            id,
+            app,
+            title,
+            body,
+            icon,
+            call,
+            ..
+        } => notification_nodes(r, *id, app, title, body, *icon, *call),
+        AlertKind::Privacy { kind, app } => {
+            let (glyph, what) = match kind {
+                PrivacyKind::Camera => (Glyph::Camera, i18n::s().camera_in_use),
+                PrivacyKind::Microphone => (Glyph::Mic, i18n::s().mic_in_use),
+                PrivacyKind::Screen => (Glyph::Screen, i18n::s().screen_recording),
+            };
+            let color = privacy_color(*kind);
+            vec![
+                icon(glyph, color),
+                label(
+                    &|| Key::of(("alert-privacy", *kind as u8)),
+                    what.to_string(),
+                    Color::WHITE,
+                    r.right() - pad - 110.0 - 8.0,
+                ),
+                trailing("alert-status", app.clone(), Color::DIM, 110.0),
+            ]
+        }
+        AlertKind::Notice { text, warning } => vec![
+            icon(Glyph::Bell, if *warning { Color::ORANGE } else { Color::WHITE }),
+            label(
+                &|| Key::of(("alert-notice", text)),
+                text.clone(),
+                Color::WHITE,
+                r.right() - pad,
+            ),
+        ],
+        AlertKind::Focus { active } => {
+            let (color, s) = if *active {
+                (Color::new(0.62, 0.55, 1.0, 1.0), i18n::s().focus_on)
+            } else {
+                (Color::DIM, i18n::s().focus_off)
+            };
+            vec![
+                icon(Glyph::Moon, color),
+                label(
+                    &|| Key::of(("alert-focus", *active)),
+                    s.into(),
+                    Color::WHITE,
+                    r.right() - pad,
+                ),
+            ]
+        }
+    }
+}
+
+fn ring(key: &'static str, frame: Rect, t: TimerView) -> Node {
+    let color = if t.ringing { Color::RED } else { Color::ORANGE };
+    Node::new(
+        Key::of(key),
+        frame,
+        Content::Ring {
+            value: t.fraction,
+            color,
+        },
+    )
+}
+
+fn timer_compact(t: TimerView, r: Rect) -> Vec<Node> {
+    let color = if t.ringing { Color::RED } else { Color::ORANGE };
+    vec![
+        ring("timer-ring", Rect::new(r.x + 9.0, r.y + 7.0, 20.0, 20.0), t),
+        text(
+            "timer-time",
+            Rect::new(r.right() - 14.0 - 96.0, r.y, 96.0, r.h),
+            format::clock(t.remaining.ceil()),
+            TextStyle::Counter,
+            color,
+            Align::Trailing,
+        ),
+    ]
+}
+
+fn timer_expanded(t: TimerView, r: Rect) -> Vec<Node> {
+    let pad = 22.0;
+    let cy = r.y + r.h / 2.0 + 2.0;
+    let size = 50.0;
+    let right_x = r.right() - pad - size;
+    let left_x = right_x - 12.0 - size;
+    let (label, label_color) = if t.ringing {
+        (i18n::s().timer_done, Color::RED)
+    } else {
+        (i18n::s().timer, Color::DIM)
+    };
+    let button = |key: &'static str, glyph: Glyph, x: f32, color: Color, bg: Color, action: Action| {
+        Node::new(
+            Key::of((key, glyph as u8)),
+            Rect::new(x, cy - size / 2.0, size, size),
+            Content::Glyph {
+                glyph,
+                color,
+                background: Some(bg),
+            },
+        )
+        .action(Some(action))
+    };
+    let mut nodes = vec![
+        text(
+            ("timer-label", t.ringing),
+            Rect::new(r.x + pad, r.y + 18.0, 200.0, 18.0),
+            label.into(),
+            TextStyle::Label,
+            label_color,
+            Align::Leading,
+        ),
+        text(
+            "timer-big",
+            Rect::new(r.x + pad, r.y + 38.0, left_x - r.x - pad, 58.0),
+            format::clock(t.remaining.ceil()),
+            TextStyle::BigTime,
+            Color::WHITE,
+            Align::Leading,
+        ),
+    ];
+    let gray = Color::new(0.55, 0.55, 0.58, 1.0);
+    if t.ringing {
+        // Ulangi (oranye) + hentikan (abu-abu), seperti alarm timer iPhone.
+        nodes.push(button(
+            "timer-left",
+            Glyph::Repeat,
+            left_x,
+            Color::ORANGE,
+            Color::ORANGE.with_alpha(0.22),
+            Action::TimerRepeat,
+        ));
+        nodes.push(button(
+            "timer-right",
+            Glyph::Close,
+            right_x,
+            Color::WHITE,
+            gray.with_alpha(0.35),
+            Action::TimerCancel,
+        ));
+    } else {
+        let glyph = if t.running { Glyph::Pause } else { Glyph::Play };
+        nodes.push(button(
+            "timer-left",
+            glyph,
+            left_x,
+            Color::ORANGE,
+            Color::ORANGE.with_alpha(0.22),
+            Action::TimerToggle,
+        ));
+        nodes.push(button(
+            "timer-right",
+            Glyph::Close,
+            right_x,
+            Color::WHITE,
+            gray.with_alpha(0.35),
+            Action::TimerCancel,
+        ));
+    }
+    nodes
+}
+
+fn notification_nodes(
+    r: Rect,
+    id: u32,
+    app: &str,
+    title: &str,
+    body: &str,
+    icon: Option<u64>,
+    call: bool,
+) -> Vec<Node> {
+    let pad = 14.0;
+    let art = Rect::new(r.x + pad, r.y + 14.0, 48.0, 48.0);
+    let x = art.right() + 12.0;
+    let mut nodes = Vec::new();
+    if call {
+        // Panggilan masuk: ikon telepon hijau, tombol buka app.
+        nodes.push(Node::new(
+            Key::of(("notif-icon", id)),
+            art,
+            Content::Glyph {
+                glyph: Glyph::Phone,
+                color: Color::GREEN,
+                background: Some(Color::GREEN.with_alpha(0.2)),
+            },
+        ));
+        let button = Rect::new(r.right() - pad - 46.0, r.center_y() - 23.0, 46.0, 46.0);
+        nodes.push(
+            Node::new(
+                Key::of(("notif-answer", id)),
+                button,
+                Content::Glyph {
+                    glyph: Glyph::Phone,
+                    color: Color::WHITE,
+                    background: Some(Color::GREEN),
+                },
+            )
+            .action(Some(Action::OpenNotification)),
+        );
+        let w = button.x - 10.0 - x;
+        nodes.push(text(
+            ("notif-app", id),
+            Rect::new(x, r.y + 14.0, w, 16.0),
+            i18n::call_from(app),
+            TextStyle::Time,
+            Color::DIM,
+            Align::Leading,
+        ));
+        nodes.push(text(
+            ("notif-title", id),
+            Rect::new(x, r.y + 32.0, w, 24.0),
+            title.to_string(),
+            TextStyle::Title,
+            Color::WHITE,
+            Align::Leading,
+        ));
+        return nodes;
+    }
+    match icon {
+        Some(icon) => nodes.push(Node::new(
+            Key::of(("notif-icon", id)),
+            art,
+            Content::Artwork {
+                id: icon,
+                corner: 0.22,
+            },
+        )),
+        None => nodes.push(Node::new(
+            Key::of(("notif-icon", id)),
+            art,
+            Content::Glyph {
+                glyph: Glyph::Bell,
+                color: Color::WHITE,
+                background: Some(Color::WHITE.with_alpha(0.14)),
+            },
+        )),
+    }
+    let w = r.right() - pad - x;
+    nodes.push(text(
+        ("notif-app", id),
+        Rect::new(x, r.y + 12.0, w, 16.0),
+        app.to_string(),
+        TextStyle::Time,
+        Color::DIM,
+        Align::Leading,
+    ));
+    nodes.push(text(
+        ("notif-title", id),
+        Rect::new(x, r.y + 28.0, w, 18.0),
+        title.to_string(),
+        TextStyle::Label,
+        Color::WHITE,
+        Align::Leading,
+    ));
+    if !body.is_empty() {
+        nodes.push(text(
+            ("notif-body", id),
+            Rect::new(x, r.y + 46.0, w, 18.0),
+            body.to_string(),
+            TextStyle::Body,
+            Color::new(1.0, 1.0, 1.0, 0.75),
+            Align::Leading,
+        ));
+    }
+    // Seluruh banner bisa diklik untuk membuka app.
+    for n in &mut nodes {
+        n.action = Some(Action::OpenNotification);
+    }
+    nodes
+}
+
+fn shelf_compact(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
+    vec![
+        Node::new(
+            Key::of("shelf-icon"),
+            Rect::new(r.x + 10.0, r.y + 7.0, 20.0, 20.0),
+            Content::Glyph {
+                glyph: Glyph::Tray,
+                color: Color::WHITE,
+                background: None,
+            },
+        ),
+        text(
+            "shelf-count",
+            Rect::new(r.right() - 14.0 - 100.0, r.y, 100.0, r.h),
+            i18n::files(files.len()),
+            TextStyle::Label,
+            Color::DIM,
+            Align::Trailing,
+        ),
+    ]
+}
+
+/// Maksimal file yang digambar sebagai ubin; sisanya ditulis "+N".
+pub const SHELF_TILES: usize = 5;
+
+fn shelf_expanded(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
+    let pad = 20.0;
+    if files.is_empty() {
+        // File sedang diseret di atas island.
+        return vec![
+            Node::new(
+                Key::of("shelf-icon"),
+                Rect::new(r.center_x() - 18.0, r.y + 34.0, 36.0, 36.0),
+                Content::Glyph {
+                    glyph: Glyph::Tray,
+                    color: Color::WHITE,
+                    background: None,
+                },
+            ),
+            text(
+                "shelf-label",
+                Rect::new(r.x + pad, r.y + 84.0, r.w - 2.0 * pad, 20.0),
+                i18n::s().drop_files_here.into(),
+                TextStyle::Label,
+                Color::DIM,
+                Align::Center,
+            ),
+        ];
+    }
+    let mut nodes = vec![text(
+        "shelf-label",
+        Rect::new(r.x + pad, r.y + 14.0, 200.0, 18.0),
+        i18n::shelf_title(files.len()),
+        TextStyle::Label,
+        Color::DIM,
+        Align::Leading,
+    )];
+    // Tombol bagikan (Nearby Share) & kosongkan, kanan atas.
+    let size = 30.0;
+    let gray = Color::new(0.55, 0.55, 0.58, 1.0);
+    nodes.push(
+        Node::new(
+            Key::of("shelf-share"),
+            Rect::new(r.right() - pad - size * 2.0 - 8.0, r.y + 9.0, size, size),
+            Content::Glyph {
+                glyph: Glyph::Share,
+                color: Color::WHITE,
+                background: Some(gray.with_alpha(0.35)),
+            },
+        )
+        .action(Some(Action::ShelfShare)),
+    );
+    nodes.push(
+        Node::new(
+            Key::of("shelf-clear"),
+            Rect::new(r.right() - pad - size, r.y + 9.0, size, size),
+            Content::Glyph {
+                glyph: Glyph::Close,
+                color: Color::WHITE,
+                background: Some(gray.with_alpha(0.35)),
+            },
+        )
+        .action(Some(Action::ShelfClear)),
+    );
+    let tile = 64.0;
+    let gap = (r.w - 2.0 * pad - tile * SHELF_TILES as f32) / (SHELF_TILES - 1) as f32;
+    let top = r.y + 48.0;
+    for (i, f) in files.iter().take(SHELF_TILES).enumerate() {
+        let x = r.x + pad + i as f32 * (tile + gap);
+        let icon = Rect::new(x + 8.0, top, tile - 16.0, tile - 16.0);
+        let content = if f.has_icon {
+            Content::Artwork {
+                id: f.id,
+                corner: 0.12,
+            }
+        } else {
+            Content::Glyph {
+                glyph: Glyph::Document,
+                color: Color::WHITE,
+                background: None,
+            }
+        };
+        nodes.push(
+            Node::new(Key::of(("shelf-file", f.id)), icon, content).action(Some(Action::ShelfFile(i as u8))),
+        );
+        let more = i == SHELF_TILES - 1 && files.len() > SHELF_TILES;
+        let name = if more {
+            i18n::more(files.len() - SHELF_TILES + 1)
+        } else {
+            f.name.clone()
+        };
+        nodes.push(text(
+            ("shelf-name", f.id),
+            Rect::new(x - 4.0, top + tile - 10.0, tile + 8.0, 16.0),
+            name,
+            TextStyle::Time,
+            Color::DIM,
+            Align::Center,
+        ));
+    }
+    nodes
+}
+
+fn artwork(m: &MediaSnapshot, frame: Rect, corner: f32, vm: &ViewModel) -> Node {
+    match &m.artwork {
+        Some(a) => Node::new(
+            Key::of(("art", a.id)),
+            frame,
+            Content::Artwork { id: a.id, corner },
+        ),
+        None => Node::new(
+            Key::of("art-placeholder"),
+            frame,
+            Content::Glyph {
+                glyph: Glyph::Music,
+                color: vm.media_tint(),
+                background: Some(Color::WHITE.with_alpha(0.14)),
+            },
+        ),
+    }
+}
+
+fn bars(vm: &ViewModel, frame: Rect, active: bool) -> Node {
+    Node::new(
+        Key::of("bars"),
+        frame,
+        Content::Bars {
+            tint: vm.media_tint(),
+            active,
+        },
+    )
+}
+
+fn text(key: impl Hash, frame: Rect, text: String, style: TextStyle, color: Color, align: Align) -> Node {
+    Node::new(
+        Key::of(key),
+        frame,
+        Content::Text {
+            text,
+            style,
+            color,
+            align,
+            marquee: false,
+        },
+    )
+}
+
+trait Marquee {
+    fn marquee(self) -> Self;
+}
+
+impl Marquee for Node {
+    fn marquee(mut self) -> Self {
+        if let Content::Text { marquee, .. } = &mut self.content {
+            *marquee = true;
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::sample;
+    use crate::{PlaybackStatus, ShapeTarget};
+
+    fn vm(m: &MediaSnapshot) -> ViewModel<'_> {
+        ViewModel {
+            media: Some(m),
+            now_unix: 1_000.0,
+            scrub: None,
+            stopwatch: None,
+            timer: None,
+            shelf: None,
+            privacy: None,
+            alert: None,
+            now: 0.0,
+        }
+    }
+
+    fn all_presentations() -> Vec<Presentation> {
+        use ActivityKind::*;
+        vec![
+            Presentation::Compact(Media),
+            Presentation::Expanded(Media),
+            Presentation::Compact(Stopwatch),
+            Presentation::Expanded(Stopwatch),
+            Presentation::Split {
+                primary: Media,
+                secondary: Stopwatch,
+            },
+            Presentation::Split {
+                primary: Stopwatch,
+                secondary: Media,
+            },
+        ]
+    }
+
+    #[test]
+    fn nodes_stay_inside_their_shape() {
+        let m = sample(PlaybackStatus::Playing);
+        let mut model = vm(&m);
+        model.stopwatch = Some(StopwatchView {
+            elapsed: 3725.5,
+            running: true,
+        });
+        for p in all_presentations() {
+            let target = ShapeTarget::for_presentation(p);
+            let area = target.bounds().inflate(0.5);
+            for n in build(p, &target, &model) {
+                let f = n.frame;
+                assert!(
+                    area.contains(f.x, f.y) && area.contains(f.right(), f.bottom()),
+                    "{p:?}: node {:?} di luar bentuk {area:?}",
+                    n.content
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn artwork_and_bars_are_matched_between_compact_and_expanded() {
+        let m = sample(PlaybackStatus::Playing);
+        let model = vm(&m);
+        let keys = |p| {
+            build(p, &ShapeTarget::for_presentation(p), &model)
+                .into_iter()
+                .map(|n| n.key)
+                .collect::<Vec<_>>()
+        };
+        let compact = keys(Presentation::Compact(ActivityKind::Media));
+        let expanded = keys(Presentation::Expanded(ActivityKind::Media));
+        for k in &compact {
+            assert!(
+                expanded.contains(k),
+                "elemen compact harus ikut berpindah ke expanded"
+            );
+        }
+    }
+
+    #[test]
+    fn play_pause_button_changes_key_with_state() {
+        let playing = sample(PlaybackStatus::Playing);
+        let paused = sample(PlaybackStatus::Paused);
+        let p = Presentation::Expanded(ActivityKind::Media);
+        let t = ShapeTarget::for_presentation(p);
+        let toggle = |m: &MediaSnapshot| {
+            build(p, &t, &vm(m))
+                .into_iter()
+                .find(|n| n.action == Some(Action::MediaToggle))
+                .map(|n| n.key)
+        };
+        assert_ne!(toggle(&playing), toggle(&paused));
+    }
+
+    #[test]
+    fn disabled_controls_have_no_action() {
+        let mut m = sample(PlaybackStatus::Playing);
+        m.can_next = false;
+        m.can_seek = false;
+        let p = Presentation::Expanded(ActivityKind::Media);
+        let nodes = build(p, &ShapeTarget::for_presentation(p), &vm(&m));
+        assert!(!nodes.iter().any(|n| n.action == Some(Action::MediaNext)));
+        assert!(!nodes.iter().any(|n| n.action == Some(Action::MediaSeek)));
+        assert!(nodes.iter().any(|n| n.action == Some(Action::MediaPrevious)));
+    }
+}
+
+#[cfg(test)]
+mod alert_tests {
+    use super::*;
+    use crate::{AlertSize, LockKey};
+
+    fn all_alerts() -> Vec<AlertKind> {
+        vec![
+            AlertKind::Volume {
+                level: 0.5,
+                muted: false,
+            },
+            AlertKind::Volume {
+                level: 0.5,
+                muted: true,
+            },
+            AlertKind::Brightness { level: 0.8 },
+            AlertKind::Mic { muted: true },
+            AlertKind::OutputDevice {
+                name: "WH-1000XM4 dengan nama yang panjang sekali".into(),
+                headphones: true,
+            },
+            AlertKind::Power {
+                charging: true,
+                percent: Some(76),
+            },
+            AlertKind::Power {
+                charging: false,
+                percent: None,
+            },
+            AlertKind::LowBattery { percent: 10 },
+            AlertKind::EnergySaver { on: true },
+            AlertKind::Network {
+                connected: true,
+                wifi: true,
+                name: "Rumah".into(),
+            },
+            AlertKind::Network {
+                connected: false,
+                wifi: false,
+                name: String::new(),
+            },
+            AlertKind::Unlocked,
+            AlertKind::KeyLock {
+                key: LockKey::Caps,
+                on: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn alert_nodes_fit_inside_pill() {
+        for kind in all_alerts() {
+            let alert = Alert::new(kind.clone(), 0.0);
+            let p = Presentation::Alert(kind.size());
+            let target = ShapeTarget::for_presentation(p);
+            let vm = ViewModel {
+                media: None,
+                now_unix: 0.0,
+                scrub: None,
+                stopwatch: None,
+                timer: None,
+                shelf: None,
+                privacy: None,
+                alert: Some(&alert),
+                now: 1.0,
+            };
+            let nodes = build(p, &target, &vm);
+            assert!(!nodes.is_empty(), "{kind:?}");
+            let area = target.pill_rect().inflate(0.5);
+            for n in nodes {
+                let f = n.frame;
+                assert!(
+                    f.w > 0.0 && area.contains(f.x, f.y) && area.contains(f.right(), f.bottom()),
+                    "{kind:?}: {f:?}"
+                );
+            }
+        }
+        assert_eq!(AlertKind::Unlocked.size(), AlertSize::Small);
+    }
+
+    #[test]
+    fn unlock_opens_after_stage() {
+        let alert = Alert::new(AlertKind::Unlocked, 10.0);
+        let p = Presentation::Alert(AlertSize::Small);
+        let t = ShapeTarget::for_presentation(p);
+        let glyph_at = |now| {
+            let vm = ViewModel {
+                media: None,
+                now_unix: 0.0,
+                scrub: None,
+                stopwatch: None,
+                timer: None,
+                shelf: None,
+                privacy: None,
+                alert: Some(&alert),
+                now,
+            };
+            build(p, &t, &vm).into_iter().find_map(|n| match n.content {
+                Content::Glyph { glyph, .. } => Some(glyph),
+                _ => None,
+            })
+        };
+        assert_eq!(glyph_at(10.1), Some(Glyph::LockClosed));
+        assert_eq!(glyph_at(10.5), Some(Glyph::LockOpen));
+    }
+
+    #[test]
+    fn volume_updates_keep_keys_stable() {
+        let p = Presentation::Alert(AlertSize::Large);
+        let t = ShapeTarget::for_presentation(p);
+        let keys = |level| {
+            let alert = Alert::new(AlertKind::Volume { level, muted: false }, 0.0);
+            let vm = ViewModel {
+                media: None,
+                now_unix: 0.0,
+                scrub: None,
+                stopwatch: None,
+                timer: None,
+                shelf: None,
+                privacy: None,
+                alert: Some(&alert),
+                now: 0.0,
+            };
+            build(p, &t, &vm).into_iter().map(|n| n.key).collect::<Vec<_>>()
+        };
+        // Level dalam rentang ikon yang sama → semua key sama (update di tempat).
+        assert_eq!(keys(0.70), keys(0.72));
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+
+    fn vm(t: TimerView) -> ViewModel<'static> {
+        ViewModel {
+            media: None,
+            now_unix: 0.0,
+            scrub: None,
+            stopwatch: None,
+            timer: Some(t),
+            shelf: None,
+            privacy: None,
+            alert: None,
+            now: 0.0,
+        }
+    }
+
+    #[test]
+    fn timer_layouts_fit_and_switch_buttons_when_ringing() {
+        let running = TimerView {
+            remaining: 299.4,
+            fraction: 0.99,
+            running: true,
+            ringing: false,
+        };
+        let ringing = TimerView {
+            remaining: 0.0,
+            fraction: 0.0,
+            running: true,
+            ringing: true,
+        };
+        for t in [running, ringing] {
+            for p in [
+                Presentation::Compact(ActivityKind::Timer),
+                Presentation::Expanded(ActivityKind::Timer),
+                Presentation::Split {
+                    primary: ActivityKind::Timer,
+                    secondary: ActivityKind::Timer,
+                },
+            ] {
+                let target = ShapeTarget::for_presentation(p);
+                let area = target.bounds().inflate(0.5);
+                for n in build(p, &target, &vm(t)) {
+                    let f = n.frame;
+                    assert!(
+                        area.contains(f.x, f.y) && area.contains(f.right(), f.bottom()),
+                        "{p:?} {f:?}"
+                    );
+                }
+            }
+        }
+        let p = Presentation::Expanded(ActivityKind::Timer);
+        let t = ShapeTarget::for_presentation(p);
+        let actions = |v| {
+            build(p, &t, &vm(v))
+                .into_iter()
+                .filter_map(|n| n.action)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(actions(running), vec![Action::TimerToggle, Action::TimerCancel]);
+        assert_eq!(actions(ringing), vec![Action::TimerRepeat, Action::TimerCancel]);
+    }
+
+    #[test]
+    fn remaining_time_rounds_up_like_a_real_timer() {
+        let t = TimerView {
+            remaining: 299.4,
+            fraction: 0.99,
+            running: true,
+            ringing: false,
+        };
+        let p = Presentation::Compact(ActivityKind::Timer);
+        let nodes = build(p, &ShapeTarget::for_presentation(p), &vm(t));
+        let text = nodes.iter().find_map(|n| match &n.content {
+            Content::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        assert_eq!(text.as_deref(), Some("5:00"));
+    }
+}
+
+#[cfg(test)]
+mod phase5_tests {
+    use super::*;
+    use crate::{AlertSize, PrivacyKind};
+
+    fn base() -> ViewModel<'static> {
+        ViewModel {
+            media: None,
+            now_unix: 0.0,
+            scrub: None,
+            stopwatch: None,
+            timer: None,
+            shelf: None,
+            privacy: None,
+            alert: None,
+            now: 1.0,
+        }
+    }
+
+    fn fits(p: Presentation, vm: &ViewModel) {
+        let target = ShapeTarget::for_presentation(p);
+        let area = target.bounds().inflate(0.5);
+        for n in build(p, &target, vm) {
+            if n.key == Key::of("privacy-dot") {
+                continue;
+            }
+            let f = n.frame;
+            assert!(
+                area.contains(f.x, f.y) && area.contains(f.right(), f.bottom()),
+                "{p:?}: {:?} {f:?}",
+                n.content
+            );
+        }
+    }
+
+    #[test]
+    fn banners_and_privacy_alerts_fit() {
+        for kind in [
+            AlertKind::Notification {
+                id: 7,
+                app_id: "Chrome".into(),
+                app: "WhatsApp".into(),
+                title: "Budi".into(),
+                body: "Sudah sampai? Pesan yang cukup panjang untuk dipotong".into(),
+                icon: Some(1),
+                call: false,
+            },
+            AlertKind::Notification {
+                id: 8,
+                app_id: "Teams".into(),
+                app: "Teams".into(),
+                title: "Rapat tim".into(),
+                body: String::new(),
+                icon: None,
+                call: true,
+            },
+            AlertKind::Privacy {
+                kind: PrivacyKind::Camera,
+                app: "Zoom".into(),
+            },
+            AlertKind::Privacy {
+                kind: PrivacyKind::Screen,
+                app: "OBS".into(),
+            },
+            AlertKind::Focus { active: true },
+        ] {
+            let alert = Alert::new(kind.clone(), 0.0);
+            let mut vm = base();
+            vm.alert = Some(&alert);
+            fits(Presentation::Alert(kind.size()), &vm);
+        }
+        assert_eq!(
+            AlertKind::Notification {
+                id: 1,
+                app_id: String::new(),
+                app: String::new(),
+                title: String::new(),
+                body: String::new(),
+                icon: None,
+                call: false
+            }
+            .size(),
+            AlertSize::Banner
+        );
+    }
+
+    #[test]
+    fn shelf_views_fit_and_cap_tiles() {
+        let files: Vec<ShelfFileView> = (0..8)
+            .map(|i| ShelfFileView {
+                id: i,
+                name: format!("file-{i}.pdf"),
+                has_icon: i % 2 == 0,
+            })
+            .collect();
+        let mut vm = base();
+        vm.shelf = Some(&files);
+        for p in [
+            Presentation::Compact(ActivityKind::Shelf),
+            Presentation::Expanded(ActivityKind::Shelf),
+        ] {
+            fits(p, &vm);
+        }
+        let p = Presentation::Expanded(ActivityKind::Shelf);
+        let nodes = build(p, &ShapeTarget::for_presentation(p), &vm);
+        let tiles = nodes
+            .iter()
+            .filter(|n| matches!(n.action, Some(Action::ShelfFile(_))))
+            .count();
+        assert_eq!(tiles, SHELF_TILES);
+        assert!(
+            nodes
+                .iter()
+                .any(|n| matches!(&n.content, Content::Text { text, .. } if text == "+4 lagi"))
+        );
+    }
+
+    #[test]
+    fn privacy_dot_sits_inside_pill() {
+        let mut vm = base();
+        vm.privacy = Some(PrivacyKind::Microphone);
+        let media = crate::media::sample(crate::PlaybackStatus::Playing);
+        vm.media = Some(&media);
+        for p in [Presentation::Idle, Presentation::Compact(ActivityKind::Media)] {
+            let plain = ShapeTarget::for_presentation(p);
+            let target = plain.with_indicator(true);
+            assert_eq!(target.w, plain.w + INDICATOR_W);
+            let nodes = build(p, &target, &vm);
+            let dot = nodes
+                .iter()
+                .find(|n| n.key == Key::of("privacy-dot"))
+                .expect("ada titik");
+            let pill = target.pill_rect();
+            assert!(
+                pill.contains(dot.frame.x, dot.frame.y)
+                    && pill.contains(dot.frame.right(), dot.frame.bottom())
+            );
+            // Konten lain tidak menimpa titik.
+            for n in nodes.iter().filter(|n| n.key != Key::of("privacy-dot")) {
+                assert!(
+                    n.frame.right() <= dot.frame.x + 0.5,
+                    "{:?} menimpa titik",
+                    n.content
+                );
+            }
+        }
+        // Expanded & alert tidak diperlebar.
+        let e =
+            ShapeTarget::for_presentation(Presentation::Expanded(ActivityKind::Media)).with_indicator(true);
+        assert!(!e.indicator);
+    }
+}

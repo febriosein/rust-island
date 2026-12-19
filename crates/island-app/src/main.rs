@@ -1,0 +1,687 @@
+//! Dynamic Island untuk Windows — main loop: jendela, provider, efek, dan render.
+
+// Rilis: tanpa jendela konsol (dijalankan dari tray/autostart). Output diarahkan ke konsol
+// induk bila ada, selain itu ke file log (lihat `system::setup_output`).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod args;
+mod config_watch;
+mod demo;
+mod dragdrop;
+mod render;
+mod state;
+mod system;
+mod timing;
+mod tray;
+mod window;
+
+use std::sync::{OnceLock, mpsc};
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use island_config::{Config, TEXT_SCALE_RANGE};
+use island_core::{AlertKind, Artwork, MediaSnapshot, Motion, i18n};
+use island_providers::audio::AudioLevels;
+use island_providers::focus::FocusProvider;
+use island_providers::media::MediaProvider;
+use island_providers::notifications::{NotificationEvent, NotificationProvider};
+use island_providers::privacy::{PrivacyProvider, PrivacyState};
+use island_providers::system::{SystemCommand, SystemEvent, SystemProvider};
+use island_providers::{apps, files, unix_now};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Threading::{CreateMutexW, INFINITE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    PostMessageW, QS_ALLINPUT, TranslateMessage, WM_QUIT,
+};
+use windows::core::w;
+
+use app::{App, Effect, ShelfFile, Sound};
+use args::Args;
+use render::{FrameInput, Renderer, is_device_lost};
+use timing::{Clock, FpsMeter, FrameStats};
+use window::{Button, Hotkey, IslandWindows, UiEvent};
+
+/// Jarak antar-frame untuk konten hidup (visualizer, marquee, stopwatch expanded).
+const LIVE_INTERVAL: f64 = 1.0 / 60.0;
+
+/// Suara alarm timer (asinkron; tidak menahan UI thread).
+fn play(sound: Sound) {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+    match sound {
+        Sound::TimerDone => unsafe {
+            if !PlaySoundW(
+                w!("C:\\Windows\\Media\\Alarm01.wav"),
+                None,
+                SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
+            )
+            .as_bool()
+            {
+                let _ = PlaySoundW(w!("SystemExclamation"), None, SND_ALIAS | SND_ASYNC);
+            }
+        },
+    }
+}
+
+/// Bangunkan UI thread dari thread provider.
+fn wake_ui(hwnd: usize) {
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(hwnd as *mut _)),
+            window::WM_APP_WAKE,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+
+/// Thumbnail shelf yang selesai dibaca di thread latar: (id file, gambar).
+static THUMBNAILS: OnceLock<(mpsc::Sender<(u64, Artwork)>, usize)> = OnceLock::new();
+
+/// File yang dilepas di island → item shelf. Thumbnail dibaca di thread latar (bisa puluhan
+/// ms per file) agar animasi island terbuka tetap mulus; ikonnya menyusul.
+fn shelf_files(paths: Vec<std::path::PathBuf>) -> Vec<ShelfFile> {
+    if let Some((tx, wake)) = THUMBNAILS.get().cloned() {
+        let paths = paths.clone();
+        std::thread::spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            for path in paths {
+                if let Some(art) = files::thumbnail(&path) {
+                    let _ = tx.send((art.id, art));
+                    wake_ui(wake);
+                }
+            }
+        });
+    }
+    paths
+        .into_iter()
+        .map(|path| ShelfFile {
+            id: files::file_id(&path),
+            name: files::display_name(&path),
+            icon: None,
+            path,
+        })
+        .collect()
+}
+
+/// Terapkan config: bahasa, perilaku app, hotkey, aksesibilitas, autostart, shelf, tray.
+/// Mengembalikan masalah yang perlu dilaporkan (hotkey tidak valid / bentrok).
+/// `first`: config pertama saat mulai (hotkey selalu didaftarkan). `real`: bukan mode dev.
+#[derive(Clone, Copy)]
+struct ApplyMode {
+    first: bool,
+    real: bool,
+}
+
+fn apply_config(
+    config: Config,
+    mode: ApplyMode,
+    app: &mut App,
+    windows: &IslandWindows,
+    renderer: &mut Renderer,
+    tray: Option<&mut tray::Tray>,
+    now: f64,
+) -> Vec<String> {
+    let ApplyMode { first, real } = mode;
+    i18n::set_lang(system::resolve_language(config.general.language));
+    let hotkeys_changed = first || config.hotkeys != app.config.hotkeys;
+    app.apply_config(config, now);
+    // Hotkey hanya didaftarkan ulang (dan masalahnya dilaporkan) bila berubah.
+    let mut problems = Vec::new();
+    if hotkeys_changed {
+        let (hotkeys, invalid) = app.hotkeys();
+        problems = invalid;
+        problems.extend(
+            windows
+                .set_hotkeys(&hotkeys)
+                .iter()
+                .map(|h| i18n::hotkey_taken(h)),
+        );
+    }
+    apply_accessibility(app, renderer);
+    dragdrop::set_enabled(app.config.shelf.enabled);
+    if real
+        && let Ok(exe) = std::env::current_exe()
+        && let Err(e) = system::sync_autostart(
+            system::RUN_KEY,
+            system::RUN_VALUE,
+            app.config.general.autostart,
+            &exe,
+        )
+    {
+        eprintln!("[autostart] gagal: {e}");
+    }
+    if let Some(t) = tray {
+        t.refresh(TRAY_TIP);
+    }
+    for p in &problems {
+        eprintln!("[hotkey] {p}");
+    }
+    problems
+}
+
+/// Gerak dikurangi, kontras tinggi, dan ukuran teks (config + pengaturan Windows).
+fn apply_accessibility(app: &mut App, renderer: &mut Renderer) {
+    let a = app.config.accessibility.clone();
+    app.motion.reduced = a.reduce_motion.resolve(window::reduced_motion());
+    let contrast = a.high_contrast.resolve(window::high_contrast());
+    let system_scale = if a.follow_text_size {
+        system::text_scale_factor() as f32
+    } else {
+        1.0
+    };
+    let scale = (system_scale * a.text_scale).clamp(TEXT_SCALE_RANGE.0, TEXT_SCALE_RANGE.1);
+    if let Err(e) = renderer.set_accessibility(scale, contrast, i18n::lang() == i18n::Lang::En) {
+        eprintln!("[render] aksesibilitas gagal: {e:#}");
+    }
+    app.invalidate();
+}
+
+const TRAY_TIP: &str = "Dynamic Island";
+
+/// Pompa semua pesan Win32. `false` jika ada WM_QUIT.
+fn pump_messages() -> bool {
+    let mut msg = MSG::default();
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                return false;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    true
+}
+
+fn main() -> Result<()> {
+    system::setup_output();
+    let args = Args::parse()?;
+
+    // Satu instance saja; menjalankan island lagi membuka Settings milik yang sudah berjalan.
+    let _instance = unsafe { CreateMutexW(None, true, w!("Local\\DynamicIsland.dynamicrust")) }?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && !args.demo && !args.fake_media {
+        if window::signal_running_instance() {
+            println!("Island sudah berjalan — membuka Settings.");
+        } else {
+            println!("Island sudah berjalan.");
+        }
+        return Ok(());
+    }
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    window::init_dpi_awareness();
+
+    let clock = Clock::new(args.slowmo);
+    let mut windows = IslandWindows::create()?;
+    let mut renderer = Renderer::new(windows.visual, windows.size(), windows.scale(), true)?;
+    let mut app = App::new(Motion {
+        reduced: window::reduced_motion(),
+    });
+    app.debug = args.debug;
+    app.log_changes = args.demo || args.stats;
+
+    // Config (+ hot reload). Mode demo selalu memakai default dan tidak menyentuh file.
+    let config_path = (!args.demo).then(island_config::default_path).flatten();
+    let mut startup_problems = Vec::new();
+    let config = match &config_path {
+        Some(path) => {
+            let loaded = island_config::load_or_create(path);
+            if let Some(e) = loaded.error {
+                eprintln!("[config] {}: {e}", path.display());
+                startup_problems.push(i18n::s().config_error.to_string());
+            }
+            loaded.config
+        }
+        None => Config::default(),
+    };
+    let mut tray = if args.demo {
+        None
+    } else {
+        tray::Tray::add(windows.visual, TRAY_TIP)
+            .map_err(|e| eprintln!("[tray] gagal: {e:#}"))
+            .ok()
+    };
+    println!(
+        "Island berjalan (adapter {}, skala {:.2}). Klik kanan pil untuk menu, Ctrl+Alt+Q untuk keluar.",
+        renderer.adapter,
+        windows.scale()
+    );
+
+    // Provider media → antrean + bangunkan UI thread.
+    let (media_tx, media_rx) = mpsc::channel::<Option<MediaSnapshot>>();
+    let wake = windows.visual.0 as usize;
+    let media = (!args.demo && !args.fake_media).then(|| {
+        MediaProvider::spawn(move |snapshot| {
+            let _ = media_tx.send(snapshot);
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(wake as *mut _)),
+                    window::WM_APP_WAKE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        })
+    });
+    let audio = AudioLevels::spawn();
+
+    // Fase 5: notifikasi, indikator privasi, Focus.
+    let real = !args.demo && !args.fake_media;
+    let problems = apply_config(
+        config,
+        ApplyMode { first: true, real },
+        &mut app,
+        &windows,
+        &mut renderer,
+        tray.as_mut(),
+        clock.now(),
+    );
+    // Mode dev (fake-media) sering berjalan berdampingan dengan island asli: hotkey bentrok
+    // hanya dicatat, tidak ditampilkan.
+    if real {
+        startup_problems.extend(problems);
+    }
+    let (config_tx, config_rx) = mpsc::channel::<Result<Config, String>>();
+    if let Some(path) = config_path.clone() {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        config_watch::spawn(path, text, move |c| {
+            let _ = config_tx.send(c);
+            wake_ui(wake);
+        });
+    }
+    let (notif_tx, notif_rx) = mpsc::channel::<NotificationEvent>();
+    let _notifications = (!args.demo && !args.no_notifications).then(|| {
+        NotificationProvider::spawn(move |event| {
+            let _ = notif_tx.send(event);
+            wake_ui(wake);
+        })
+    });
+    let (privacy_tx, privacy_rx) = mpsc::channel::<PrivacyState>();
+    let _privacy = (!args.demo).then(|| {
+        PrivacyProvider::spawn(move |s| {
+            let _ = privacy_tx.send(s);
+            wake_ui(wake);
+        })
+    });
+    let (focus_tx, focus_rx) = mpsc::channel::<bool>();
+    let _focus = (!args.demo).then(|| {
+        FocusProvider::spawn(move |on| {
+            let _ = focus_tx.send(on);
+            wake_ui(wake);
+        })
+    });
+    let (thumb_tx, thumb_rx) = mpsc::channel::<(u64, Artwork)>();
+    let _ = THUMBNAILS.set((thumb_tx, wake));
+    let mut shelf = match dragdrop::Shelf::register(windows.hit_hwnd()) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("[shelf] drag-and-drop tidak tersedia: {e:#}");
+            None
+        }
+    };
+    // Timer & stopwatch yang berjalan sebelum island ditutup.
+    if real && let Some((saved, ago)) = state::load(unix_now()) {
+        app.restore(saved, ago, clock.now());
+    }
+
+    // Provider HUD sistem (volume, mic, perangkat audio, jaringan, brightness).
+    let (system_tx, system_rx) = mpsc::channel::<SystemEvent>();
+    let system = (!args.demo).then(|| {
+        SystemProvider::spawn(move |event| {
+            let _ = system_tx.send(event);
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(wake as *mut _)),
+                    window::WM_APP_WAKE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        })
+    });
+
+    let mut stats = FrameStats::new();
+    let mut fps = FpsMeter::new();
+    let mut last_frame_real = f64::NEG_INFINITY;
+    let mut next_bars = f64::NEG_INFINITY;
+    let exit_at = args.exit_after.map(|s| clock.real_now() + s);
+    let demo_start = clock.now();
+    let mut demo_step = 0usize;
+    let mut demo_track = 1u32;
+    let mut demo_swipe = 0.0f32;
+    let mut first_frame = true;
+    app.set_fullscreen(windows.fullscreen_app_active(), clock.now());
+    // Acuan status daya (tanpa alert saat startup).
+    app.on_power(window::power_status(), clock.now());
+    if args.fake_media {
+        app.on_media(Some(demo::media(1, true, unix_now())), clock.now());
+    }
+
+    'main: loop {
+        if !pump_messages() {
+            break;
+        }
+        let now = clock.now();
+        let unix = unix_now();
+
+        // 1. Input & event sistem.
+        let mut effects = Vec::new();
+        for event in window::take_events() {
+            match event {
+                UiEvent::Down(b, x, y) => {
+                    let (cx, cy) = windows.to_canvas(x, y);
+                    effects.extend(app.on_down(b, cx, cy, now));
+                }
+                UiEvent::Up(b, x, y) => {
+                    let (cx, cy) = windows.to_canvas(x, y);
+                    effects.extend(app.on_up(b, cx, cy, now, unix));
+                }
+                UiEvent::Move(x, y) => {
+                    let (cx, cy) = windows.to_canvas(x, y);
+                    effects.extend(app.on_move(cx, cy, now));
+                }
+                UiEvent::Leave => app.on_leave(now),
+                UiEvent::Hotkey(Hotkey::Quit) => break 'main,
+                UiEvent::Hotkey(key) => effects.extend(app.on_hotkey(key, now)),
+                UiEvent::Foreground => {
+                    windows.raise();
+                    app.set_fullscreen(windows.fullscreen_app_active(), now);
+                }
+                UiEvent::DisplayChanged => {
+                    if windows.reposition()? {
+                        renderer = Renderer::new(windows.visual, windows.size(), windows.scale(), true)
+                            .context("membuat ulang renderer setelah perubahan layar")?;
+                        apply_accessibility(&mut app, &mut renderer);
+                    }
+                    app.invalidate();
+                }
+                UiEvent::SettingsChanged => {
+                    apply_accessibility(&mut app, &mut renderer);
+                    if let Some(t) = &mut tray {
+                        t.refresh(TRAY_TIP);
+                    }
+                }
+                UiEvent::Tray(Button::Left) | UiEvent::OpenSettings => effects.push(Effect::OpenSettings),
+                UiEvent::Tray(_) => {
+                    if let Some(id) = windows.popup_menu(&app.tray_menu_items()) {
+                        effects.extend(app.on_menu(id, now, unix));
+                    }
+                }
+                UiEvent::TaskbarCreated => {
+                    if let Some(t) = &mut tray {
+                        t.readd();
+                    }
+                }
+                UiEvent::Wake => {}
+                UiEvent::Wheel(delta) => effects.extend(app.on_wheel(delta, now)),
+                UiEvent::Power => app.on_power(window::power_status(), now),
+                UiEvent::Brightness(level) => app.on_brightness(level, now),
+                UiEvent::Unlocked => app.show_alert(AlertKind::Unlocked, now),
+                UiEvent::KeyLock(key, on) => app.show_alert(AlertKind::KeyLock { key, on }, now),
+                UiEvent::DropHover(on) => app.set_drop_hover(on, now),
+                UiEvent::DropFiles(paths) => app.add_files(shelf_files(paths), now),
+            }
+        }
+        while let Ok(snapshot) = media_rx.try_recv() {
+            app.on_media(snapshot, now);
+        }
+        while let Ok(event) = system_rx.try_recv() {
+            app.on_system(event, now);
+        }
+        while let Ok(event) = notif_rx.try_recv() {
+            app.on_notification(event, now);
+        }
+        while let Ok(s) = privacy_rx.try_recv() {
+            app.on_privacy(s, now);
+        }
+        while let Ok(on) = focus_rx.try_recv() {
+            app.on_focus(on, now);
+        }
+        while let Ok((id, art)) = thumb_rx.try_recv() {
+            app.set_shelf_icon(id, art);
+        }
+        while let Ok(result) = config_rx.try_recv() {
+            match result {
+                Ok(config) => {
+                    let problems = apply_config(
+                        config,
+                        ApplyMode { first: false, real },
+                        &mut app,
+                        &windows,
+                        &mut renderer,
+                        tray.as_mut(),
+                        now,
+                    );
+                    if let Some(p) = problems.first() {
+                        app.show_alert(
+                            AlertKind::Notice {
+                                text: p.clone(),
+                                warning: true,
+                            },
+                            now,
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[config] tidak valid: {e}");
+                    let text = i18n::s().config_error.to_string();
+                    app.show_alert(AlertKind::Notice { text, warning: true }, now);
+                }
+            }
+        }
+        if let Some(p) = startup_problems.pop() {
+            app.show_alert(
+                AlertKind::Notice {
+                    text: p,
+                    warning: true,
+                },
+                now,
+            );
+            startup_problems.clear();
+        }
+
+        // 2. Skenario demo.
+        if args.demo {
+            while let Some(&(at, step)) = demo::SCRIPT.get(demo_step) {
+                if now - demo_start < at {
+                    break;
+                }
+                demo_step += 1;
+                if !demo::apply(step, &mut app, now, unix, &mut demo_track, &mut demo_swipe) {
+                    break 'main;
+                }
+            }
+        }
+        if exit_at.is_some_and(|t| clock.real_now() >= t) {
+            break;
+        }
+
+        // 3. Timer, lalu efek ke dunia luar.
+        effects.extend(app.tick(now));
+        while let Some(effect) = effects.pop() {
+            match effect {
+                Effect::Media(cmd) => {
+                    if let Some(m) = &media {
+                        m.send(cmd);
+                    }
+                }
+                Effect::Volume(delta) => {
+                    if let Some(s) = &system {
+                        s.send(SystemCommand::VolumeStep(delta));
+                    }
+                }
+                Effect::OpenSource(app_id) => apps::activate(&app_id),
+                Effect::OpenFile(path) => files::open(&path),
+                Effect::DragOut(paths) => {
+                    if let Some(s) = &shelf
+                        && let Err(e) = s.drag_out(&paths)
+                    {
+                        eprintln!("[shelf] drag keluar gagal: {e:#}");
+                    }
+                    app.on_leave(clock.now());
+                }
+                Effect::Share(paths) => {
+                    if let Some(s) = &mut shelf
+                        && let Err(e) = s.share(&paths)
+                    {
+                        eprintln!("[shelf] bagikan gagal: {e:#}");
+                    }
+                }
+                Effect::Capture(on) => windows.set_capture(on),
+                Effect::ContextMenu => {
+                    if let Some(id) = windows.popup_menu(&app.menu_items()) {
+                        effects.extend(app.on_menu(id, clock.now(), unix_now()));
+                    }
+                }
+                Effect::Sound(sound) => {
+                    if !args.demo {
+                        play(sound);
+                    }
+                }
+                Effect::OpenSettings => system::open_settings(config_path.as_deref()),
+                Effect::OpenConfig => {
+                    if let Some(p) = &config_path {
+                        system::open_in_editor(p);
+                    }
+                }
+                Effect::SaveConfig(config) => {
+                    if let Some(p) = &config_path
+                        && let Err(e) = island_config::save(p, &config)
+                    {
+                        eprintln!("[config] gagal menyimpan: {e}");
+                    }
+                }
+                Effect::Quit => break 'main,
+            }
+        }
+        if app.take_state_changed() && real {
+            state::save(&app.saved_state(clock.now()), unix_now());
+        }
+        audio.set_enabled(app.audio_wanted() && !args.demo && !args.fake_media);
+
+        // 4. Gambar jika perlu: animasi, perubahan, atau konten hidup (≈60 fps).
+        let real = clock.real_now();
+        // Konten hidup (visualizer, marquee) ±60 fps: bangun sedikit sebelum jadwal, lalu
+        // waitable swapchain menyelaraskan frame ke vblank berikutnya.
+        let next_live = last_frame_real + LIVE_INTERVAL - 0.004;
+        // Tanpa lapisan bar DComp (fallback), bar butuh frame penuh seperti konten hidup lain.
+        let live = app.live_frames() || (app.bars_live() && !renderer.has_bar_layer());
+        let continuous_due = live && real >= next_live;
+
+        // Bar visualizer: keyframe ke DWM ±20×/dtk, tanpa Present.
+        let bars_live = app.bars_live() && renderer.has_bar_layer();
+        if bars_live && real >= next_bars {
+            let levels = (audio.is_live() && !args.demo && !args.fake_media).then(|| audio.levels());
+            if let Err(e) = renderer.animate_bars(levels, now) {
+                eprintln!("[render] animasi bar gagal: {e:#}");
+            }
+            next_bars = real + render::BAR_INTERVAL;
+        }
+        if app.needs_frame(now) || continuous_due {
+            if let Some(handle) = renderer.waitable() {
+                let r = unsafe {
+                    MsgWaitForMultipleObjectsEx(Some(&[handle]), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                };
+                if r != WAIT_OBJECT_0 && r != WAIT_TIMEOUT {
+                    continue; // ada pesan; proses dulu
+                }
+            }
+            let frame_real = clock.real_now();
+            let cpu = Instant::now();
+            let vblank = clock.next_vblank();
+            let t = vblank.map_or_else(|| clock.now(), |(v, _)| v);
+
+            app.update_scene(t, unix_now());
+            let hit = app.hit_shape(t);
+            windows.set_hit_shape(hit);
+            let images = app.images();
+            for art in &images {
+                renderer.ensure_image(art)?;
+            }
+            renderer.retain_images(&images.iter().map(|a| a.id).collect::<Vec<_>>());
+
+            let overlay = app.debug.then(|| fps.text.clone());
+            let placed = app.placed(t);
+            let input = FrameInput {
+                shape: app.geometry(t),
+                nodes: &placed,
+                levels: (audio.is_live() && !args.demo && !args.fake_media).then(|| audio.levels()),
+                now: t,
+                hovered: app.hovered(),
+                pressed: app.pressed_key(),
+                scrubbing: app.scrubbing(),
+                transitioning: app.is_animating(t),
+                blur: app.motion.blur(),
+                overlay: overlay.as_deref(),
+            };
+            let result = renderer.render(&input);
+            drop(placed);
+            if let Err(e) = result {
+                if is_device_lost(&e) {
+                    eprintln!("[render] GPU hilang, membuat ulang renderer");
+                    renderer = Renderer::new(windows.visual, windows.size(), windows.scale(), true)?;
+                    app.invalidate();
+                    continue;
+                }
+                return Err(e);
+            }
+            if first_frame {
+                windows.set_visible(true);
+                first_frame = false;
+            }
+            windows.set_visible(!app.fully_hidden(t));
+
+            let cpu_ms = cpu.elapsed().as_secs_f64() * 1000.0;
+            let animating = app.is_animating(t);
+            stats.record(frame_real, vblank.map(|(_, p)| p), cpu_ms, animating);
+            fps.frame(frame_real, cpu_ms);
+            app.after_frame(t);
+            last_frame_real = frame_real;
+            if app.debug {
+                app.invalidate();
+            }
+        } else {
+            // Diam: tidur total sampai ada pesan, timer, atau frame hidup berikutnya.
+            let mut timeout = INFINITE;
+            if let Some(d) = app.next_deadline(now) {
+                timeout = timeout.min(clock.to_real_ms(d - now));
+            }
+            if live {
+                let wait = (next_live - real).max(0.0);
+                timeout = timeout.min((wait * 1000.0).ceil() as u32);
+            }
+            if bars_live {
+                let wait = (next_bars - real).max(0.0);
+                timeout = timeout.min((wait * 1000.0).ceil() as u32);
+            }
+            if args.demo
+                && let Some(&(at, _)) = demo::SCRIPT.get(demo_step)
+            {
+                timeout = timeout.min(clock.to_real_ms(demo_start + at - now));
+            }
+            if let Some(t) = exit_at {
+                timeout = timeout.min(((t - real).max(0.0) * 1000.0).ceil() as u32);
+            }
+            unsafe {
+                MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        }
+    }
+
+    if real {
+        state::save(&app.saved_state(clock.now()), unix_now());
+    }
+    if args.demo || args.stats {
+        stats.summary();
+    }
+    Ok(())
+}

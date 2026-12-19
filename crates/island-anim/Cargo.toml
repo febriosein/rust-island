@@ -1,0 +1,8 @@
+[package]
+name = "island-anim"
+description = "Mesin animasi spring analitik (Rust murni, tanpa dependensi Windows)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]

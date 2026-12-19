@@ -1,0 +1,259 @@
+//! Teks antarmuka island dalam bahasa Indonesia & Inggris.
+//!
+//! Bahasa aktif disimpan per thread (UI thread mengaturnya dari config); test yang berjalan di
+//! thread lain tetap memakai bahasa Indonesia.
+
+use std::cell::Cell;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Lang {
+    #[default]
+    Id,
+    En,
+}
+
+thread_local! {
+    static LANG: Cell<Lang> = const { Cell::new(Lang::Id) };
+}
+
+pub fn set_lang(lang: Lang) {
+    LANG.set(lang);
+}
+
+pub fn lang() -> Lang {
+    LANG.get()
+}
+
+/// Teks tetap (tanpa angka/nama).
+pub struct Strings {
+    pub stopwatch: &'static str,
+    pub timer: &'static str,
+    pub timer_done: &'static str,
+    pub mic_muted: &'static str,
+    pub mic_on: &'static str,
+    pub device_connected: &'static str,
+    pub device_active: &'static str,
+    pub charging: &'static str,
+    pub not_charging: &'static str,
+    pub low_battery: &'static str,
+    pub energy_saver_on: &'static str,
+    pub energy_saver_off: &'static str,
+    pub network: &'static str,
+    pub internet: &'static str,
+    pub connected: &'static str,
+    pub disconnected: &'static str,
+    pub unlocked: &'static str,
+    pub on: &'static str,
+    pub off: &'static str,
+    pub camera_in_use: &'static str,
+    pub mic_in_use: &'static str,
+    pub screen_recording: &'static str,
+    pub focus_on: &'static str,
+    pub focus_off: &'static str,
+    pub drop_files_here: &'static str,
+    pub new_notification: &'static str,
+    // Menu
+    pub pause: &'static str,
+    pub play: &'static str,
+    pub start_stopwatch: &'static str,
+    pub stop_stopwatch: &'static str,
+    pub pause_timer: &'static str,
+    pub resume_timer: &'static str,
+    pub cancel_timer: &'static str,
+    pub hide_activity: &'static str,
+    pub show_hidden: &'static str,
+    pub banners_off: &'static str,
+    pub banners_on: &'static str,
+    pub settings: &'static str,
+    pub pause_island: &'static str,
+    pub resume_island: &'static str,
+    pub open_config: &'static str,
+    pub start_with_windows: &'static str,
+    pub quit: &'static str,
+    pub config_error: &'static str,
+}
+
+const ID: Strings = Strings {
+    stopwatch: "Stopwatch",
+    timer: "Timer",
+    timer_done: "Timer selesai",
+    mic_muted: "Mikrofon dimatikan",
+    mic_on: "Mikrofon aktif",
+    device_connected: "Terhubung",
+    device_active: "Aktif",
+    charging: "Mengisi daya",
+    not_charging: "Tidak mengisi daya",
+    low_battery: "Baterai lemah",
+    energy_saver_on: "Penghemat energi aktif",
+    energy_saver_off: "Penghemat energi mati",
+    network: "Jaringan",
+    internet: "Internet",
+    connected: "Tersambung",
+    disconnected: "Terputus",
+    unlocked: "Terbuka",
+    on: "aktif",
+    off: "mati",
+    camera_in_use: "Kamera dipakai",
+    mic_in_use: "Mikrofon dipakai",
+    screen_recording: "Layar direkam",
+    focus_on: "Fokus dimulai",
+    focus_off: "Fokus selesai",
+    drop_files_here: "Lepas file di sini",
+    new_notification: "Notifikasi baru",
+    pause: "Jeda",
+    play: "Putar",
+    start_stopwatch: "Mulai stopwatch",
+    stop_stopwatch: "Hentikan stopwatch",
+    pause_timer: "Jeda timer",
+    resume_timer: "Lanjutkan timer",
+    cancel_timer: "Batalkan timer",
+    hide_activity: "Sembunyikan aktivitas ini (atau geser pil)",
+    show_hidden: "Tampilkan aktivitas tersembunyi",
+    banners_off: "Matikan banner notifikasi",
+    banners_on: "Nyalakan banner notifikasi",
+    settings: "Pengaturan…",
+    pause_island: "Jeda island",
+    resume_island: "Lanjutkan island",
+    open_config: "Buka file config",
+    start_with_windows: "Mulai bersama Windows",
+    quit: "Keluar",
+    config_error: "Config tidak valid",
+};
+
+const EN: Strings = Strings {
+    stopwatch: "Stopwatch",
+    timer: "Timer",
+    timer_done: "Timer done",
+    mic_muted: "Microphone muted",
+    mic_on: "Microphone on",
+    device_connected: "Connected",
+    device_active: "Active",
+    charging: "Charging",
+    not_charging: "Not charging",
+    low_battery: "Low battery",
+    energy_saver_on: "Energy saver on",
+    energy_saver_off: "Energy saver off",
+    network: "Network",
+    internet: "Internet",
+    connected: "Connected",
+    disconnected: "Disconnected",
+    unlocked: "Unlocked",
+    on: "on",
+    off: "off",
+    camera_in_use: "Camera in use",
+    mic_in_use: "Microphone in use",
+    screen_recording: "Screen recording",
+    focus_on: "Focus started",
+    focus_off: "Focus ended",
+    drop_files_here: "Drop files here",
+    new_notification: "New notification",
+    pause: "Pause",
+    play: "Play",
+    start_stopwatch: "Start stopwatch",
+    stop_stopwatch: "Stop stopwatch",
+    pause_timer: "Pause timer",
+    resume_timer: "Resume timer",
+    cancel_timer: "Cancel timer",
+    hide_activity: "Hide this activity (or swipe the pill)",
+    show_hidden: "Show hidden activities",
+    banners_off: "Turn off notification banners",
+    banners_on: "Turn on notification banners",
+    settings: "Settings…",
+    pause_island: "Pause island",
+    resume_island: "Resume island",
+    open_config: "Open config file",
+    start_with_windows: "Start with Windows",
+    quit: "Quit",
+    config_error: "Invalid config",
+};
+
+/// Teks tetap dalam bahasa aktif.
+pub fn s() -> &'static Strings {
+    match lang() {
+        Lang::Id => &ID,
+        Lang::En => &EN,
+    }
+}
+
+pub fn files(n: usize) -> String {
+    match lang() {
+        Lang::Id => format!("{n} file"),
+        Lang::En if n == 1 => "1 file".into(),
+        Lang::En => format!("{n} files"),
+    }
+}
+
+pub fn shelf_title(n: usize) -> String {
+    format!("Shelf · {}", files(n))
+}
+
+pub fn more(n: usize) -> String {
+    match lang() {
+        Lang::Id => format!("+{n} lagi"),
+        Lang::En => format!("+{n} more"),
+    }
+}
+
+pub fn call_from(app: &str) -> String {
+    match lang() {
+        Lang::Id => format!("Panggilan · {app}"),
+        Lang::En => format!("Call · {app}"),
+    }
+}
+
+pub fn open_app(app: &str) -> String {
+    match lang() {
+        Lang::Id => format!("Buka {app}"),
+        Lang::En => format!("Open {app}"),
+    }
+}
+
+pub fn timer_minutes(m: u32) -> String {
+    match lang() {
+        Lang::Id => format!("Timer {m} menit"),
+        Lang::En if m == 1 => "Timer 1 minute".into(),
+        Lang::En => format!("Timer {m} minutes"),
+    }
+}
+
+pub fn hotkey_taken(key: &str) -> String {
+    match lang() {
+        Lang::Id => format!("Hotkey {key} dipakai app lain"),
+        Lang::En => format!("Hotkey {key} is used by another app"),
+    }
+}
+
+pub fn hotkey_invalid(key: &str) -> String {
+    match lang() {
+        Lang::Id => format!("Hotkey tidak valid: {key}"),
+        Lang::En => format!("Invalid hotkey: {key}"),
+    }
+}
+
+pub fn clear_shelf(n: usize) -> String {
+    match lang() {
+        Lang::Id => format!("Kosongkan shelf ({})", files(n)),
+        Lang::En => format!("Clear shelf ({})", files(n)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_thread_language() {
+        assert_eq!(s().timer_done, "Timer selesai");
+        std::thread::spawn(|| {
+            set_lang(Lang::En);
+            assert_eq!(s().timer_done, "Timer done");
+            assert_eq!(files(1), "1 file");
+            assert_eq!(files(3), "3 files");
+            assert_eq!(more(2), "+2 more");
+        })
+        .join()
+        .unwrap();
+        assert_eq!(lang(), Lang::Id, "thread lain tidak terpengaruh");
+        assert_eq!(files(3), "3 file");
+    }
+}

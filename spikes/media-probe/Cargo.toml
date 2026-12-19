@@ -1,0 +1,20 @@
+[package]
+name = "media-probe"
+description = "Spike S5: baca Now Playing dari GSMTC + thumbnail (WIC) + warna dominan"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+]

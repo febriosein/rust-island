@@ -1,0 +1,430 @@
+//! Bentuk island: ukuran target per presentasi dan animasi spring-nya.
+//! Semua satuan DIP, koordinat kanvas (kanvas jendela tetap; tidak pernah di-resize).
+
+use island_anim::{Animated, Spring};
+
+use crate::{ActivityKind, AlertSize, Motion, Presentation, Rect};
+
+pub const CANVAS_W: f32 = 480.0;
+pub const CANVAS_H: f32 = 240.0;
+/// Jarak pil dari tepi atas layar.
+pub const TOP: f32 = 6.0;
+pub const BAR_H: f32 = 34.0;
+pub const IDLE_W: f32 = 120.0;
+pub const ALERT_H: f32 = 40.0;
+pub const BANNER_H: f32 = 76.0;
+/// Ruang ekstra di kanan pil untuk titik indikator privasi.
+pub const INDICATOR_W: f32 = 20.0;
+pub const BUBBLE_D: f32 = 34.0;
+pub const BUBBLE_GAP: f32 = 8.0;
+const SPLIT_PILL_W: f32 = 236.0;
+const MAX_RADIUS: f32 = 42.0;
+const GOOEY: f32 = 14.0;
+const HOVER_SCALE: f32 = 1.035;
+const PRESS_SCALE: f32 = 0.965;
+const HIDDEN_SCALE: f32 = 0.8;
+
+fn compact_width(kind: ActivityKind) -> f32 {
+    match kind {
+        ActivityKind::Media => 280.0,
+        ActivityKind::Stopwatch => 220.0,
+        ActivityKind::Timer => 220.0,
+        ActivityKind::Shelf => 200.0,
+    }
+}
+
+fn alert_width(size: AlertSize) -> f32 {
+    match size {
+        AlertSize::Small => 176.0,
+        AlertSize::Medium => 250.0,
+        AlertSize::Large => 310.0,
+        AlertSize::Banner => 380.0,
+    }
+}
+
+fn expanded_size(kind: ActivityKind) -> (f32, f32) {
+    match kind {
+        ActivityKind::Media => (400.0, 178.0),
+        ActivityKind::Stopwatch => (400.0, 116.0),
+        ActivityKind::Timer => (400.0, 116.0),
+        ActivityKind::Shelf => (400.0, 150.0),
+    }
+}
+
+/// Ukuran akhir yang dituju bentuk island.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeTarget {
+    pub w: f32,
+    pub h: f32,
+    pub split: bool,
+    pub visible: bool,
+    pub expanded: bool,
+    pub alert: bool,
+    /// Pil diperlebar untuk titik indikator privasi (kamera/mikrofon/layar).
+    pub indicator: bool,
+}
+
+impl ShapeTarget {
+    pub fn for_presentation(p: Presentation) -> Self {
+        let base = ShapeTarget {
+            w: IDLE_W,
+            h: BAR_H,
+            split: false,
+            visible: true,
+            expanded: false,
+            alert: false,
+            indicator: false,
+        };
+        match p {
+            Presentation::Hidden => ShapeTarget {
+                visible: false,
+                ..base
+            },
+            Presentation::Idle => base,
+            Presentation::Compact(kind) => ShapeTarget {
+                w: compact_width(kind),
+                ..base
+            },
+            Presentation::Split { .. } => ShapeTarget {
+                w: SPLIT_PILL_W,
+                split: true,
+                ..base
+            },
+            Presentation::Expanded(kind) => {
+                let (w, h) = expanded_size(kind);
+                ShapeTarget {
+                    w,
+                    h,
+                    expanded: true,
+                    ..base
+                }
+            }
+            Presentation::Alert(size) => ShapeTarget {
+                w: alert_width(size),
+                h: if size == AlertSize::Banner {
+                    BANNER_H
+                } else {
+                    ALERT_H
+                },
+                alert: true,
+                ..base
+            },
+        }
+    }
+
+    /// Tambahkan ruang titik indikator privasi (hanya untuk pil satu baris: idle/compact/split).
+    pub fn with_indicator(mut self, on: bool) -> Self {
+        if on && self.visible && !self.expanded && !self.alert {
+            self.w += INDICATOR_W;
+            self.indicator = true;
+        }
+        self
+    }
+
+    /// Persegi pil pada posisi akhirnya (grup pil + lingkaran selalu di tengah).
+    pub fn pill_rect(&self) -> Rect {
+        let shift = if self.split {
+            (BUBBLE_GAP + BUBBLE_D) / 2.0
+        } else {
+            0.0
+        };
+        Rect::new(CANVAS_W / 2.0 - self.w / 2.0 - shift, TOP, self.w, self.h)
+    }
+
+    /// Persegi lingkaran kedua (mode split).
+    pub fn bubble_rect(&self) -> Option<Rect> {
+        self.split.then(|| {
+            let p = self.pill_rect();
+            Rect::new(p.right() + BUBBLE_GAP, TOP, BUBBLE_D, BUBBLE_D)
+        })
+    }
+
+    pub fn bounds(&self) -> Rect {
+        let p = self.pill_rect();
+        self.bubble_rect().map_or(p, |b| p.union(&b))
+    }
+}
+
+/// Geometri bentuk pada satu waktu, siap untuk shader SDF.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeGeometry {
+    pub cx: f32,
+    pub cy: f32,
+    pub hw: f32,
+    pub hh: f32,
+    pub radius: f32,
+    /// Lingkaran kedua: (cx, cy, r).
+    pub bubble: Option<(f32, f32, f32)>,
+    pub gooey: f32,
+    pub opacity: f32,
+    /// Skala konten (hover × tekan × sembunyi), berporos di tengah-atas pil.
+    pub content_scale: f32,
+    /// Geseran horizontal (gesture swipe); `cx` sudah termasuk geseran ini.
+    pub shift_x: f32,
+}
+
+impl ShapeGeometry {
+    pub fn pill(&self) -> Rect {
+        Rect::new(self.cx - self.hw, self.cy - self.hh, self.hw * 2.0, self.hh * 2.0)
+    }
+
+    pub fn bubble_rect(&self) -> Option<Rect> {
+        self.bubble
+            .map(|(x, y, r)| Rect::new(x - r, y - r, r * 2.0, r * 2.0))
+    }
+
+    pub fn bounds(&self) -> Rect {
+        let p = self.pill();
+        self.bubble_rect().map_or(p, |b| p.union(&b))
+    }
+}
+
+pub struct ShapeAnim {
+    target: ShapeTarget,
+    w: Animated,
+    h: Animated,
+    split: Animated,
+    opacity: Animated,
+    vis_scale: Animated,
+    hover: Animated,
+    press: Animated,
+    /// Geseran horizontal saat island diseret (swipe).
+    drag: Animated,
+}
+
+impl ShapeAnim {
+    pub fn new(target: ShapeTarget) -> Self {
+        let visible = if target.visible { 1.0 } else { 0.0 };
+        Self {
+            target,
+            w: Animated::new(target.w),
+            h: Animated::new(target.h),
+            split: Animated::new(if target.split { 1.0 } else { 0.0 }).with_epsilon(0.0005),
+            opacity: Animated::new(visible).with_epsilon(0.002),
+            vis_scale: Animated::new(if target.visible { 1.0 } else { HIDDEN_SCALE }).with_epsilon(0.0005),
+            hover: Animated::new(1.0).with_epsilon(0.0002),
+            press: Animated::new(1.0).with_epsilon(0.0002),
+            drag: Animated::new(0.0).with_epsilon(0.01),
+        }
+    }
+
+    pub fn target(&self) -> ShapeTarget {
+        self.target
+    }
+
+    /// Pindah ke target baru. Mengembalikan spring yang dipakai, agar konten
+    /// (matched geometry) bergerak dengan karakter yang sama.
+    pub fn retarget(&mut self, t: ShapeTarget, now: f64, motion: &Motion) -> Spring {
+        let spring = motion.spring(if t.expanded && !self.target.expanded {
+            Spring::EXPAND
+        } else if self.target.expanded && !t.expanded {
+            Spring::COLLAPSE
+        } else if t.alert && !self.target.alert {
+            // Alert "meletup" sedikit, seperti HUD iPhone.
+            Spring::new(0.42, 0.7)
+        } else {
+            Spring::RESIZE
+        });
+        if t == self.target {
+            return spring;
+        }
+        if t.w != self.w.target() {
+            self.w.animate_to(t.w, spring, now);
+        }
+        if t.h != self.h.target() {
+            self.h.animate_to(t.h, spring, now);
+        }
+        let split = if t.split { 1.0 } else { 0.0 };
+        if split != self.split.target() {
+            self.split.animate_to(split, motion.spring(Spring::SPLIT), now);
+        }
+        let (opacity, scale) = if t.visible {
+            (1.0, 1.0)
+        } else {
+            (0.0, HIDDEN_SCALE)
+        };
+        if opacity != self.opacity.target() {
+            self.opacity
+                .animate_to(opacity, motion.spring(Spring::new(0.3, 1.0)), now);
+            self.vis_scale
+                .animate_to(scale, motion.spring(Spring::RESIZE), now);
+        }
+        if t.expanded {
+            self.hover.animate_to(1.0, motion.spring(Spring::HOVER), now);
+        }
+        self.target = t;
+        spring
+    }
+
+    pub fn set_hover(&mut self, hovering: bool, now: f64, motion: &Motion) {
+        let target = if hovering && !self.target.expanded {
+            HOVER_SCALE
+        } else {
+            1.0
+        };
+        if target != self.hover.target() {
+            self.hover.animate_to(target, motion.spring(Spring::HOVER), now);
+        }
+    }
+
+    /// Ikuti jari/kursor saat diseret; makin jauh makin berat (efek karet).
+    pub fn set_drag(&mut self, dx: f32) {
+        let max = 46.0;
+        let rubber = max * (dx / max).tanh();
+        self.drag.set(rubber);
+    }
+
+    /// Lepas seretan: kembali ke tengah dengan spring (sedikit memantul).
+    pub fn release_drag(&mut self, now: f64, motion: &Motion) {
+        self.drag.animate_to(0.0, motion.spring(Spring::BOUNCE), now);
+    }
+
+    pub fn set_pressed(&mut self, pressed: bool, now: f64, motion: &Motion) {
+        if pressed {
+            self.press
+                .animate_to(PRESS_SCALE, motion.spring(Spring::PRESS), now);
+        } else {
+            self.press.animate_to(1.0, motion.spring(Spring::BOUNCE), now);
+        }
+    }
+
+    fn all(&self) -> [&Animated; 8] {
+        [
+            &self.w,
+            &self.h,
+            &self.split,
+            &self.opacity,
+            &self.vis_scale,
+            &self.hover,
+            &self.press,
+            &self.drag,
+        ]
+    }
+
+    pub fn is_animating(&self, now: f64) -> bool {
+        self.all().iter().any(|a| a.is_animating(now))
+    }
+
+    pub fn settle(&mut self, now: f64) {
+        for a in [
+            &mut self.w,
+            &mut self.h,
+            &mut self.split,
+            &mut self.opacity,
+            &mut self.vis_scale,
+            &mut self.hover,
+            &mut self.press,
+            &mut self.drag,
+        ] {
+            a.settle(now);
+        }
+    }
+
+    /// Opacity akhir 0 dan sudah diam → jendela boleh disembunyikan sepenuhnya.
+    pub fn fully_hidden(&self, now: f64) -> bool {
+        !self.target.visible && !self.opacity.is_animating(now)
+    }
+
+    pub fn geometry(&self, now: f64) -> ShapeGeometry {
+        let scale = self.hover.value(now) * self.press.value(now) * self.vis_scale.value(now);
+        let w = self.w.value(now).max(1.0) * scale;
+        let h = self.h.value(now).max(1.0) * scale;
+        let p = self.split.value(now);
+
+        let hw = w / 2.0;
+        let hh = h / 2.0;
+        let shift = p.clamp(0.0, 1.2) * (BUBBLE_GAP + BUBBLE_D) / 2.0;
+        let shift_x = self.drag.value(now);
+        let cx = CANVAS_W / 2.0 - shift + shift_x;
+        let cy = TOP + hh;
+        // Kapsul selama pendek; saat tinggi radius dibatasi agar sudut tetap terlihat "kontinu".
+        let radius = hh.min(hw).min(MAX_RADIUS);
+        let bubble = (p > 0.001).then(|| {
+            let r = BUBBLE_D / 2.0 * scale;
+            let offset = -r + p * (BUBBLE_GAP + 2.0 * r);
+            (cx + hw + offset, TOP + r, r)
+        });
+
+        ShapeGeometry {
+            cx,
+            cy,
+            hw,
+            hh,
+            radius,
+            bubble,
+            gooey: GOOEY,
+            opacity: self.opacity.value(now).clamp(0.0, 1.0),
+            content_scale: scale,
+            shift_x,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_are_centered() {
+        let t = ShapeTarget::for_presentation(Presentation::Compact(ActivityKind::Media));
+        assert_eq!(t.pill_rect().center_x(), CANVAS_W / 2.0);
+        let s = ShapeTarget::for_presentation(Presentation::Split {
+            primary: ActivityKind::Media,
+            secondary: ActivityKind::Stopwatch,
+        });
+        assert!(
+            (s.bounds().center_x() - CANVAS_W / 2.0).abs() < 0.01,
+            "grup split di tengah"
+        );
+    }
+
+    #[test]
+    fn geometry_matches_target_when_settled() {
+        let t = ShapeTarget::for_presentation(Presentation::Split {
+            primary: ActivityKind::Media,
+            secondary: ActivityKind::Stopwatch,
+        });
+        let mut anim = ShapeAnim::new(ShapeTarget::for_presentation(Presentation::Idle));
+        anim.retarget(t, 0.0, &Motion::default());
+        assert!(anim.is_animating(0.1));
+        let g = anim.geometry(10.0);
+        let pill = g.pill();
+        let target = t.pill_rect();
+        assert!((pill.x - target.x).abs() < 0.05 && (pill.w - target.w).abs() < 0.05);
+        let b = g.bubble_rect().unwrap();
+        let tb = t.bubble_rect().unwrap();
+        assert!((b.x - tb.x).abs() < 0.05 && (b.w - tb.w).abs() < 0.05);
+    }
+
+    #[test]
+    fn everything_fits_in_canvas() {
+        for p in [
+            Presentation::Expanded(ActivityKind::Media),
+            Presentation::Expanded(ActivityKind::Stopwatch),
+            Presentation::Alert(AlertSize::Large),
+            Presentation::Split {
+                primary: ActivityKind::Media,
+                secondary: ActivityKind::Stopwatch,
+            },
+        ] {
+            let b = ShapeTarget::for_presentation(p).bounds().inflate(20.0);
+            assert!(
+                b.x >= 0.0 && b.right() <= CANVAS_W && b.bottom() <= CANVAS_H,
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hiding_fades_out() {
+        let mut anim = ShapeAnim::new(ShapeTarget::for_presentation(Presentation::Idle));
+        anim.retarget(
+            ShapeTarget::for_presentation(Presentation::Hidden),
+            0.0,
+            &Motion::default(),
+        );
+        assert!(!anim.fully_hidden(0.05));
+        assert!(anim.fully_hidden(5.0));
+        assert!(anim.geometry(5.0).opacity < 0.01);
+    }
+}

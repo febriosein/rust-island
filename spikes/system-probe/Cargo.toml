@@ -1,0 +1,9 @@
+[package]
+name = "system-probe"
+description = "Uji provider HUD sistem (volume, mic, perangkat audio, jaringan, brightness)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+island-providers.workspace = true

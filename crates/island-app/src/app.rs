@@ -1,0 +1,2512 @@
+//! Otak island: aktivitas (media, stopwatch), input, timer, dan presentasi.
+//! Tidak menyentuh Win32/GPU; main loop menerjemahkan `Effect` menjadi aksi nyata.
+
+use island_anim::Spring;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+
+use island_config::{ClickAction, Config, HotkeySpec};
+use island_core::i18n;
+use island_core::view::{self, ShelfFileView, StopwatchView, TimerView, UNLOCK_STAGE};
+use island_core::{
+    Action, ActivityEntry, ActivityKind, Alert, AlertKind, Artwork, Countdown, Key, MediaSnapshot, Motion,
+    Placed, PlaybackStatus, Presentation, Priority, PrivacyKind, Rect, Scene, ShapeAnim, ShapeGeometry,
+    ShapeTarget, Stopwatch, ViewModel, scheduler,
+};
+use island_providers::media::MediaCommand;
+use island_providers::notifications::NotificationEvent;
+use island_providers::privacy::PrivacyState;
+use island_providers::system::SystemEvent;
+
+use crate::window::{Button, HitShape, Hotkey, MenuItem, PowerStatus};
+
+/// Volume per notch roda mouse (sama dengan langkah tombol volume Windows).
+const VOLUME_STEP: f32 = 0.02;
+
+/// Berapa lama media yang di-pause tetap tampil.
+/// Jeda sebelum media yang sesinya hilang disembunyikan (hindari kedip saat ganti video).
+const MEDIA_GONE_GRACE: f64 = 1.5;
+const LONG_PRESS: f64 = 0.45;
+const APPEAR_DELAY: f64 = 0.06;
+
+pub const MENU_OPEN: u32 = 1;
+pub const MENU_TOGGLE: u32 = 2;
+pub const MENU_STOPWATCH: u32 = 3;
+pub const MENU_QUIT: u32 = 9;
+pub const MENU_TIMER_TOGGLE: u32 = 14;
+pub const MENU_TIMER_CANCEL: u32 = 15;
+pub const MENU_HIDE: u32 = 16;
+pub const MENU_UNHIDE: u32 = 17;
+pub const MENU_NOTIFICATIONS: u32 = 18;
+pub const MENU_SHELF_CLEAR: u32 = 19;
+/// Pilihan timer di menu: (id menu, menit).
+pub const MENU_SETTINGS: u32 = 20;
+pub const MENU_PAUSE: u32 = 21;
+pub const MENU_OPEN_CONFIG: u32 = 22;
+pub const MENU_AUTOSTART: u32 = 23;
+/// Pilihan timer dari config: id MENU_TIMER_PRESET + indeks.
+pub const MENU_TIMER_PRESET: u32 = 100;
+/// Timer berdering: ulangi suara tiap 2,5 dtk, berhenti sendiri setelah 60 dtk.
+const RING_REPEAT: f64 = 2.5;
+const RING_TIMEOUT: f64 = 60.0;
+/// Aktivitas yang disembunyikan dengan swipe muncul lagi setelah 10 menit (stopwatch/timer)
+/// atau saat berubah (media: ganti lagu / putar/jeda).
+const HIDE_FOR: f64 = 600.0;
+/// Jarak seret (DIP) sebelum dianggap swipe, dan jarak minimal untuk menyembunyikan.
+const DRAG_START: f32 = 6.0;
+const SWIPE_HIDE: f32 = 40.0;
+/// Banner notifikasi yang menunggu giliran (lebih dari ini dibuang yang tertua).
+const NOTIFICATION_QUEUE: usize = 4;
+/// Selama kursor di atas banner, banner tidak hilang.
+const BANNER_HOLD: f64 = 1.5;
+/// Shelf menutup sendiri setelah file dilepas.
+const SHELF_PEEK: f64 = 2.5;
+pub const SHELF_MAX: usize = 24;
+/// Roda mouse di atas timer: menit per notch.
+const TIMER_WHEEL_STEP: f64 = 60.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    TimerDone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hidden {
+    /// Sampai identitas (lagu + status) berubah.
+    UntilChange(u64),
+    Until(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Media(MediaCommand),
+    /// Ubah volume sistem relatif.
+    Volume(f32),
+    OpenSource(String),
+    OpenFile(PathBuf),
+    /// Seret file shelf keluar island (drag-and-drop OLE).
+    DragOut(Vec<PathBuf>),
+    /// Panel bagikan Windows (Nearby Share, email, dll.).
+    Share(Vec<PathBuf>),
+    OpenSettings,
+    OpenConfig,
+    /// Config diubah dari menu → simpan ke config.toml.
+    SaveConfig(Box<Config>),
+    Capture(bool),
+    ContextMenu,
+    Sound(Sound),
+    Quit,
+}
+
+struct Press {
+    key: Option<Key>,
+    action: Option<Action>,
+    at: f64,
+    long_fired: bool,
+    in_bubble: bool,
+    start_x: f32,
+    start_y: f32,
+    dragging: bool,
+}
+
+pub struct App {
+    pub motion: Motion,
+    pub debug: bool,
+    pub log_changes: bool,
+    shape: ShapeAnim,
+    scene: Scene,
+    presentation: Presentation,
+    morph: Spring,
+    fresh: bool,
+    dirty: bool,
+    media: Option<MediaSnapshot>,
+    media_since: f64,
+    media_idle_since: Option<f64>,
+    media_gone_since: Option<f64>,
+    stopwatch: Option<(Stopwatch, f64)>,
+    stopwatch_second: i64,
+    timer: Option<(Countdown, f64)>,
+    ringing_since: Option<f64>,
+    last_ring: f64,
+    timer_quarter: i64,
+    hidden: Vec<(ActivityKind, Hidden)>,
+    expanded: Option<ActivityKind>,
+    fullscreen: bool,
+    hovering: bool,
+    hovered: Option<Key>,
+    press: Option<Press>,
+    scrub: Option<f32>,
+    collapse_at: Option<f64>,
+    hit_transition: Option<Rect>,
+    alert: Option<Alert>,
+    unlock_open: bool,
+    power: Option<PowerStatus>,
+    brightness: Option<u32>,
+    pub config: Config,
+    /// Status fullscreen dari sistem (island disembunyikan hanya jika config mengizinkan).
+    fullscreen_raw: bool,
+    /// Dijeda dari menu tray: island disembunyikan.
+    paused: bool,
+    notification_queue: VecDeque<(AlertKind, f64)>,
+    notification_icons: HashMap<u64, Artwork>,
+    privacy: PrivacyState,
+    indicator: bool,
+    focus: Option<bool>,
+    shelf: Vec<ShelfFile>,
+    shelf_since: f64,
+    drop_hover: bool,
+    privacy_ready: bool,
+    last_timer: f64,
+    state_changed: bool,
+}
+
+/// Status yang bertahan setelah island ditutup: (durasi, sisa, berjalan) timer,
+/// (berlalu, berjalan) stopwatch, dan durasi timer terakhir.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SavedState {
+    pub timer: Option<(f64, f64, bool)>,
+    pub stopwatch: Option<(f64, bool)>,
+    pub last_timer: f64,
+}
+
+/// File di shelf.
+#[derive(Clone, Debug)]
+pub struct ShelfFile {
+    pub path: PathBuf,
+    pub name: String,
+    pub id: u64,
+    pub icon: Option<Artwork>,
+}
+
+impl App {
+    pub fn new(motion: Motion) -> Self {
+        Self {
+            motion,
+            debug: false,
+            log_changes: false,
+            shape: ShapeAnim::new(ShapeTarget::for_presentation(Presentation::Idle)),
+            scene: Scene::new(),
+            presentation: Presentation::Idle,
+            morph: Spring::RESIZE,
+            fresh: true,
+            dirty: true,
+            media: None,
+            media_since: 0.0,
+            media_idle_since: None,
+            media_gone_since: None,
+            stopwatch: None,
+            stopwatch_second: -1,
+            timer: None,
+            ringing_since: None,
+            last_ring: 0.0,
+            timer_quarter: -1,
+            hidden: Vec::new(),
+            expanded: None,
+            fullscreen: false,
+            hovering: false,
+            hovered: None,
+            press: None,
+            scrub: None,
+            collapse_at: None,
+            hit_transition: None,
+            alert: None,
+            unlock_open: false,
+            power: None,
+            brightness: None,
+            config: Config::default(),
+            fullscreen_raw: false,
+            paused: false,
+            notification_queue: VecDeque::new(),
+            notification_icons: HashMap::new(),
+            privacy: PrivacyState::default(),
+            indicator: false,
+            focus: None,
+            shelf: Vec::new(),
+            shelf_since: 0.0,
+            drop_hover: false,
+            privacy_ready: false,
+            last_timer: 300.0,
+            state_changed: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn presentation(&self) -> Presentation {
+        self.presentation
+    }
+
+    /// Titik tengah pil saat ini (untuk skenario demo).
+    pub fn pill_center(&self) -> (f32, f32) {
+        let r = self.shape.target().pill_rect();
+        (r.center_x(), r.center_y())
+    }
+
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    // ---------------------------------------------------------------- aktivitas
+
+    fn media_visible(&self, now: f64) -> bool {
+        let Some(m) = &self.media else { return false };
+        m.is_playing()
+            || self.expanded == Some(ActivityKind::Media)
+            || self
+                .media_idle_since
+                .is_none_or(|t| now - t < self.config.media.linger)
+    }
+
+    fn activities(&self, now: f64) -> Vec<ActivityEntry> {
+        let mut list = Vec::new();
+        if self.media_visible(now) {
+            list.push(ActivityEntry {
+                kind: ActivityKind::Media,
+                priority: Priority::Normal,
+                since: self.media_since,
+            });
+        }
+        if let Some((_, since)) = self.stopwatch {
+            list.push(ActivityEntry {
+                kind: ActivityKind::Stopwatch,
+                priority: Priority::Normal,
+                since,
+            });
+        }
+        if let Some((_, since)) = self.timer {
+            // Timer berdering menyerobot antrean (prioritas tertinggi).
+            let priority = if self.ringing_since.is_some() {
+                Priority::Critical
+            } else {
+                Priority::Normal
+            };
+            list.push(ActivityEntry {
+                kind: ActivityKind::Timer,
+                priority,
+                since,
+            });
+        }
+        if !self.shelf.is_empty() || self.drop_hover {
+            list.push(ActivityEntry {
+                kind: ActivityKind::Shelf,
+                priority: if self.drop_hover {
+                    Priority::High
+                } else {
+                    Priority::Low
+                },
+                since: self.shelf_since,
+            });
+        }
+        list.retain(|a| !self.is_hidden(a.kind));
+        list
+    }
+
+    fn media_identity(&self) -> u64 {
+        self.media
+            .as_ref()
+            .map_or(0, |m| m.track_key() ^ m.is_playing() as u64)
+    }
+
+    fn is_hidden(&self, kind: ActivityKind) -> bool {
+        self.hidden.iter().any(|(k, _)| *k == kind)
+    }
+
+    /// Aktivitas yang sedang menjadi pil utama (target swipe).
+    fn primary_activity(&self) -> Option<ActivityKind> {
+        match self.presentation {
+            Presentation::Compact(k) => Some(k),
+            Presentation::Split { primary, .. } => Some(primary),
+            _ => None,
+        }
+    }
+
+    /// Sembunyikan aktivitas utama sementara (swipe, seperti di iPhone).
+    pub fn hide_primary(&mut self, now: f64) {
+        let Some(kind) = self.primary_activity() else {
+            return;
+        };
+        if kind == ActivityKind::Timer && self.ringing_since.is_some() {
+            return; // alarm tidak bisa disembunyikan
+        }
+        let until = match kind {
+            ActivityKind::Media => Hidden::UntilChange(self.media_identity()),
+            _ => Hidden::Until(now + HIDE_FOR),
+        };
+        self.hidden.push((kind, until));
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    pub fn unhide_all(&mut self, now: f64) {
+        self.hidden.clear();
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    fn expire_hidden(&mut self, now: f64) {
+        let identity = self.media_identity();
+        let ringing = self.ringing_since.is_some();
+        self.hidden.retain(|(kind, until)| match until {
+            Hidden::UntilChange(id) => *id == identity,
+            Hidden::Until(t) => now < *t && !(ringing && *kind == ActivityKind::Timer),
+        });
+    }
+
+    // ---------------------------------------------------------------- timer
+
+    pub fn start_timer(&mut self, seconds: f64, now: f64) {
+        self.timer = Some((Countdown::started(seconds, now), now));
+        self.last_timer = seconds;
+        self.state_changed = true;
+        self.ringing_since = None;
+        self.timer_quarter = -1;
+        self.hidden.retain(|(k, _)| *k != ActivityKind::Timer);
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    pub fn cancel_timer(&mut self, now: f64) {
+        if self.timer.take().is_some() {
+            self.state_changed = true;
+            self.ringing_since = None;
+            if self.expanded == Some(ActivityKind::Timer) {
+                self.expanded = None;
+            }
+            self.recompute(now);
+            self.dirty = true;
+        }
+    }
+
+    fn toggle_timer(&mut self, now: f64) {
+        if self.ringing_since.is_some() {
+            self.cancel_timer(now);
+        } else if let Some((t, _)) = &mut self.timer {
+            t.toggle(now);
+            self.state_changed = true;
+            self.dirty = true;
+        }
+    }
+
+    fn repeat_timer(&mut self, now: f64) {
+        if let Some((t, _)) = self.timer {
+            self.expanded = None;
+            self.start_timer(t.duration, now);
+        }
+    }
+
+    fn timer_view(&self, now: f64) -> Option<TimerView> {
+        self.timer.map(|(t, _)| TimerView {
+            remaining: t.remaining(now),
+            fraction: t.fraction(now),
+            running: t.is_running(),
+            ringing: self.ringing_since.is_some(),
+        })
+    }
+
+    /// Timer habis → berdering, island terbuka sendiri; suara diulang sampai dihentikan.
+    fn tick_timer(&mut self, now: f64, effects: &mut Vec<Effect>) {
+        let Some((t, _)) = self.timer else { return };
+        match self.ringing_since {
+            None if t.is_done(now) => {
+                self.ringing_since = Some(now);
+                self.last_ring = now;
+                self.alert = None;
+                self.expanded = Some(ActivityKind::Timer);
+                self.collapse_at = None;
+                if self.config.timer.sound {
+                    effects.push(Effect::Sound(Sound::TimerDone));
+                }
+                self.dirty = true;
+            }
+            Some(since) if now - since >= RING_TIMEOUT => self.cancel_timer(now),
+            Some(_) if now - self.last_ring >= RING_REPEAT => {
+                self.last_ring = now;
+                if self.config.timer.sound {
+                    effects.push(Effect::Sound(Sound::TimerDone));
+                }
+            }
+            _ => {}
+        }
+        // Teks detik & cincin diperbarui 4×/dtk (tanpa frame penuh terus-menerus).
+        let quarter = (t.remaining(now) * 4.0).ceil() as i64;
+        if quarter != self.timer_quarter {
+            self.timer_quarter = quarter;
+            self.dirty = true;
+        }
+    }
+
+    fn recompute(&mut self, now: f64) {
+        let acts = self.activities(now);
+        if let Some(k) = self.expanded
+            && !acts.iter().any(|a| a.kind == k)
+        {
+            self.expanded = None;
+        }
+        let alert = self.alert.as_ref().map(|a| a.kind.size());
+        let p = scheduler::present(&acts, self.expanded, self.fullscreen || self.paused, alert);
+        let indicator = self.config.privacy.indicator && self.privacy.strongest().is_some();
+        if p != self.presentation || indicator != self.indicator {
+            let before = self.shape.geometry(now).bounds();
+            let target = ShapeTarget::for_presentation(p).with_indicator(indicator);
+            self.indicator = indicator;
+            self.morph = self.shape.retarget(target, now, &self.motion);
+            self.hit_transition = Some(before.union(&target.bounds()));
+            if self.log_changes {
+                println!("[{now:7.3}] {:?} -> {p:?}", self.presentation);
+            }
+            self.fresh |= p != self.presentation;
+            self.presentation = p;
+            if !matches!(p, Presentation::Expanded(_)) {
+                self.collapse_at = None;
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn on_media(&mut self, snapshot: Option<MediaSnapshot>, now: f64) {
+        let was_visible = self.media_visible(now);
+        match snapshot {
+            Some(s) => {
+                self.media_gone_since = None;
+                if s.is_playing() {
+                    self.media_idle_since = None;
+                } else if self.media_idle_since.is_none()
+                    || self.media.as_ref().is_some_and(|m| m.is_playing())
+                {
+                    self.media_idle_since = Some(now);
+                }
+                self.media = Some(s);
+            }
+            None => {
+                if self.media.is_some() && self.media_gone_since.is_none() {
+                    self.media_gone_since = Some(now);
+                }
+            }
+        }
+        if !was_visible && self.media_visible(now) {
+            self.media_since = now;
+        }
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    pub fn set_fullscreen(&mut self, fullscreen: bool, now: f64) {
+        self.fullscreen_raw = fullscreen;
+        let fullscreen = fullscreen && self.config.island.hide_in_fullscreen;
+        if self.fullscreen != fullscreen {
+            self.fullscreen = fullscreen;
+            self.recompute(now);
+        }
+    }
+
+    pub fn set_expanded(&mut self, kind: Option<ActivityKind>, now: f64) {
+        self.expanded = kind;
+        self.recompute(now);
+    }
+
+    pub fn start_stopwatch(&mut self, now: f64) {
+        if self.stopwatch.is_none() {
+            self.stopwatch = Some((Stopwatch::started(now), now));
+            self.state_changed = true;
+            self.stopwatch_second = 0;
+            self.recompute(now);
+            self.dirty = true;
+        }
+    }
+
+    pub fn stop_stopwatch(&mut self, now: f64) {
+        if self.stopwatch.take().is_some() {
+            self.state_changed = true;
+            if self.expanded == Some(ActivityKind::Stopwatch) {
+                self.expanded = None;
+            }
+            self.recompute(now);
+        }
+    }
+
+    fn expand_target(&self, in_bubble: bool) -> Option<ActivityKind> {
+        match self.presentation {
+            Presentation::Compact(k) | Presentation::Expanded(k) => Some(k),
+            Presentation::Split { primary, secondary } => Some(if in_bubble { secondary } else { primary }),
+            Presentation::Idle | Presentation::Hidden | Presentation::Alert(_) => None,
+        }
+    }
+
+    // ---------------------------------------------------------------- HUD sistem
+
+    /// Tampilkan alert (HUD). Alert sejenis yang sedang tampil diperbarui di tempat.
+    /// Tidak menyela saat pengguna sedang membuka island (expanded) atau saat fullscreen.
+    pub fn show_alert(&mut self, kind: AlertKind, now: f64) {
+        if self.fullscreen
+            || self.paused
+            || matches!(self.presentation, Presentation::Expanded(_))
+            || !self.alert_allowed(&kind)
+        {
+            return;
+        }
+        match &mut self.alert {
+            Some(a) if a.kind.same_category(&kind) && kind != AlertKind::Unlocked => a.refresh(kind, now),
+            _ => {
+                self.unlock_open = false;
+                if self.log_changes {
+                    println!("[{now:7.3}] alert {:?}", std::mem::discriminant(&kind));
+                }
+                // HUD menyela banner notifikasi → banner kembali ke antrean.
+                if let Some(old) = self.alert.take()
+                    && matches!(old.kind, AlertKind::Notification { .. })
+                    && !matches!(kind, AlertKind::Notification { .. })
+                {
+                    // Waktu tampil pertama dipertahankan agar banner tidak berputar selamanya.
+                    self.notification_queue.push_front((old.kind, old.since));
+                }
+                self.alert = Some(Alert::new(kind, now));
+                if let Some(a) = &mut self.alert
+                    && matches!(a.kind, AlertKind::Notification { call: false, .. })
+                {
+                    a.until = a.since + self.config.notifications.duration;
+                }
+            }
+        }
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    pub fn on_system(&mut self, event: SystemEvent, now: f64) {
+        let kind = match event {
+            SystemEvent::Volume { level, muted } => AlertKind::Volume { level, muted },
+            SystemEvent::Mic { muted } => AlertKind::Mic { muted },
+            SystemEvent::OutputDevice { name, headphones } => AlertKind::OutputDevice { name, headphones },
+            SystemEvent::Network {
+                connected,
+                wifi,
+                name,
+            } => AlertKind::Network {
+                connected,
+                wifi,
+                name,
+            },
+        };
+        self.show_alert(kind, now);
+    }
+
+    /// Status daya terbaru. Pemanggilan pertama hanya menjadi acuan (tanpa alert).
+    pub fn on_power(&mut self, s: PowerStatus, now: f64) {
+        let Some(prev) = self.power.replace(s) else { return };
+        if !s.battery {
+            return;
+        }
+        if s.ac != prev.ac {
+            self.show_alert(
+                AlertKind::Power {
+                    charging: s.ac,
+                    percent: s.percent,
+                },
+                now,
+            );
+        } else if !s.ac
+            && let (Some(p), Some(q)) = (prev.percent, s.percent)
+            && [20, 10, 5].iter().any(|&t| p > t && q <= t)
+        {
+            self.show_alert(AlertKind::LowBattery { percent: q }, now);
+        }
+        if s.saver != prev.saver {
+            self.show_alert(AlertKind::EnergySaver { on: s.saver }, now);
+        }
+    }
+
+    /// Brightness layar (0..100). Windows mengirim nilai saat ini sewaktu mendaftar → acuan.
+    pub fn on_brightness(&mut self, level: u32, now: f64) {
+        if self.log_changes {
+            println!("[{now:7.3}] brightness {level}");
+        }
+        let prev = self.brightness.replace(level);
+        if prev.is_some_and(|p| p != level) {
+            self.show_alert(
+                AlertKind::Brightness {
+                    level: level as f32 / 100.0,
+                },
+                now,
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------- Fase 6: config
+
+    /// Terapkan config baru (saat mulai, hot reload, atau dari menu).
+    pub fn apply_config(&mut self, config: Config, now: f64) {
+        let old = std::mem::replace(&mut self.config, config);
+        let c = &self.config;
+        if !c.media.enabled {
+            self.media = None;
+            self.media_gone_since = None;
+            self.media_idle_since = None;
+        }
+        if !c.notifications.enabled {
+            self.notification_queue.clear();
+            if self
+                .alert
+                .as_ref()
+                .is_some_and(|a| matches!(a.kind, AlertKind::Notification { .. }))
+            {
+                self.alert = None;
+            }
+        }
+        if !c.shelf.enabled {
+            self.shelf.clear();
+            self.drop_hover = false;
+        }
+        if old.timer.presets != c.timer.presets || old.hotkeys != c.hotkeys {
+            self.dirty = true;
+        }
+        self.set_fullscreen(self.fullscreen_raw, now);
+        self.recompute(now);
+        // Bahasa / tampilan bisa berubah: bangun ulang semua konten.
+        self.invalidate();
+    }
+
+    /// Jenis alert yang diizinkan config.
+    fn alert_allowed(&self, kind: &AlertKind) -> bool {
+        let h = &self.config.hud;
+        match kind {
+            AlertKind::Volume { .. } => h.volume,
+            AlertKind::Brightness { .. } => h.brightness,
+            AlertKind::Mic { .. } => h.microphone,
+            AlertKind::OutputDevice { .. } => h.audio_device,
+            AlertKind::Power { .. } => h.power,
+            AlertKind::LowBattery { .. } => h.low_battery,
+            AlertKind::EnergySaver { .. } => h.energy_saver,
+            AlertKind::Network { .. } => h.network,
+            AlertKind::Unlocked => h.unlock,
+            AlertKind::KeyLock { .. } => h.key_lock,
+            AlertKind::Notification { .. } => self.config.notifications.enabled,
+            AlertKind::Privacy { .. } => self.config.privacy.alert,
+            AlertKind::Focus { .. } => self.config.focus.alert,
+            AlertKind::Notice { .. } => true,
+        }
+    }
+
+    /// Klik pada pil (bukan tombol). Mode "open_app" (seperti iPhone): klik membuka app media,
+    /// tahan untuk expand; aktivitas lain tetap expand.
+    fn click_pill(&mut self, in_bubble: bool, now: f64, effects: &mut Vec<Effect>) {
+        let collapsed = !matches!(
+            self.presentation,
+            Presentation::Expanded(_) | Presentation::Alert(_)
+        );
+        if self.config.island.click == ClickAction::OpenApp
+            && collapsed
+            && self.expand_target(in_bubble) == Some(ActivityKind::Media)
+            && let Some(m) = &self.media
+        {
+            effects.push(Effect::OpenSource(m.app_id.clone()));
+            return;
+        }
+        self.toggle_expand(in_bubble, now);
+    }
+
+    /// Daftar hotkey yang perlu didaftarkan (teks tidak valid dilaporkan sebagai error).
+    pub fn hotkeys(&self) -> (Vec<(Hotkey, HotkeySpec)>, Vec<String>) {
+        let k = &self.config.hotkeys;
+        let mut list = Vec::new();
+        let mut errors = Vec::new();
+        for (key, text) in [
+            (Hotkey::Quit, &k.quit),
+            (Hotkey::Stopwatch, &k.stopwatch),
+            (Hotkey::Timer, &k.timer),
+            (Hotkey::Expand, &k.expand),
+            (Hotkey::Debug, &k.debug),
+        ] {
+            match HotkeySpec::parse(text) {
+                Ok(Some(spec)) if !list.iter().any(|(_, s)| *s == spec) => list.push((key, spec)),
+                Ok(Some(_)) => errors.push(i18n::hotkey_invalid(text)),
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("[hotkey] {text}: {e}");
+                    errors.push(i18n::hotkey_invalid(text));
+                }
+            }
+        }
+        (list, errors)
+    }
+
+    // ---------------------------------------------------------------- Fase 5
+
+    fn alert_blocked(&self) -> bool {
+        self.fullscreen
+            || self.paused
+            || self.expanded.is_some()
+            || matches!(self.presentation, Presentation::Expanded(_))
+    }
+
+    /// Notifikasi Windows baru → banner. Banner yang sedang tampil tidak disela (kecuali
+    /// panggilan); sisanya antre. Saat Focus aktif hanya panggilan yang ditampilkan.
+    pub fn on_notification(&mut self, ev: NotificationEvent, now: f64) {
+        let n = &self.config.notifications;
+        let mut ev = ev;
+        ev.is_call &= n.calls;
+        let silenced = self.focus == Some(true) && self.config.focus.silence_notifications && !ev.is_call;
+        if !n.enabled || silenced || n.is_muted(&ev.app_name) {
+            return;
+        }
+        if !n.show_content && !ev.is_call {
+            ev.title = i18n::s().new_notification.into();
+            ev.body.clear();
+        }
+        let icon = ev.icon.map(|art| {
+            let id = art.id;
+            self.notification_icons.insert(id, art);
+            id
+        });
+        let kind = AlertKind::Notification {
+            id: ev.id,
+            app_id: ev.app_id,
+            app: ev.app_name,
+            title: ev.title,
+            body: ev.body,
+            icon,
+            call: ev.is_call,
+        };
+        let showing_banner = self
+            .alert
+            .as_ref()
+            .is_some_and(|a| matches!(a.kind, AlertKind::Notification { .. }));
+        if !self.alert_blocked() && (ev.is_call || !showing_banner) {
+            if ev.is_call
+                && let Some(a) = self
+                    .alert
+                    .take_if(|a| matches!(a.kind, AlertKind::Notification { .. }))
+            {
+                self.notification_queue.push_front((a.kind, a.since));
+            }
+            self.show_alert(kind, now);
+        } else {
+            if self.notification_queue.len() >= NOTIFICATION_QUEUE {
+                self.notification_queue.pop_front();
+            }
+            self.notification_queue.push_back((kind, now));
+        }
+    }
+
+    /// Banner berikutnya dari antrean (yang terlalu lama menunggu dibuang).
+    fn next_notification(&mut self, now: f64) {
+        if self.alert.is_some() || self.alert_blocked() {
+            return;
+        }
+        while let Some((kind, at)) = self.notification_queue.pop_front() {
+            let max_wait = if matches!(kind, AlertKind::Notification { call: true, .. }) {
+                15.0
+            } else {
+                30.0
+            };
+            if now - at <= max_wait {
+                self.show_alert(kind, now);
+                return;
+            }
+        }
+    }
+
+    /// Tutup alert yang sedang tampil (demo).
+    pub fn dismiss_alert(&mut self, now: f64) {
+        if self.alert.take().is_some() {
+            self.recompute(now);
+            self.dirty = true;
+        }
+    }
+
+    /// Kamera/mikrofon/perekaman layar: titik indikator selama dipakai + alert saat mulai.
+    pub fn on_privacy(&mut self, state: PrivacyState, now: f64) {
+        let old = std::mem::replace(&mut self.privacy, state);
+        if std::mem::replace(&mut self.privacy_ready, true) {
+            for kind in [PrivacyKind::Camera, PrivacyKind::Screen, PrivacyKind::Microphone] {
+                if old.apps(kind).is_empty()
+                    && let Some(app) = self.privacy.apps(kind).first()
+                {
+                    let app = app.clone();
+                    self.show_alert(AlertKind::Privacy { kind, app }, now);
+                    break;
+                }
+            }
+        }
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    /// Sesi Focus Windows. Panggilan pertama hanya acuan.
+    pub fn on_focus(&mut self, active: bool, now: f64) {
+        if self.focus.replace(active).is_some_and(|prev| prev != active) {
+            self.show_alert(AlertKind::Focus { active }, now);
+        }
+    }
+
+    /// File sedang diseret di atas island: island membuka "Lepas file di sini".
+    pub fn set_drop_hover(&mut self, on: bool, now: f64) {
+        if !self.config.shelf.enabled && on {
+            return;
+        }
+        if on == self.drop_hover {
+            return;
+        }
+        self.drop_hover = on;
+        if on {
+            self.alert = None;
+            self.hidden.retain(|(k, _)| *k != ActivityKind::Shelf);
+            self.expanded = Some(ActivityKind::Shelf);
+            self.collapse_at = None;
+        } else if self.shelf.is_empty() {
+            if self.expanded == Some(ActivityKind::Shelf) {
+                self.expanded = None;
+            }
+        } else {
+            self.collapse_at = Some(now + self.config.island.auto_collapse);
+        }
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    /// File dilepas di island → masuk shelf; island terbuka sebentar menampilkannya.
+    pub fn add_files(&mut self, files: Vec<ShelfFile>, now: f64) {
+        if !self.config.shelf.enabled {
+            return;
+        }
+        self.drop_hover = false;
+        if self.shelf.is_empty() {
+            self.shelf_since = now;
+        }
+        for f in files {
+            if !self.shelf.iter().any(|s| s.path == f.path) {
+                self.shelf.push(f);
+            }
+        }
+        if self.shelf.len() > SHELF_MAX {
+            let extra = self.shelf.len() - SHELF_MAX;
+            self.shelf.drain(..extra);
+        }
+        if self.shelf.is_empty() {
+            self.expanded = None;
+        } else {
+            self.hidden.retain(|(k, _)| *k != ActivityKind::Shelf);
+            self.expanded = Some(ActivityKind::Shelf);
+            self.collapse_at = Some(now + SHELF_PEEK);
+        }
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    /// Thumbnail file shelf selesai dibaca (thread latar).
+    pub fn set_shelf_icon(&mut self, id: u64, art: Artwork) {
+        if let Some(f) = self.shelf.iter_mut().find(|f| f.id == id) {
+            f.icon = Some(art);
+            self.dirty = true;
+        }
+    }
+
+    pub fn clear_shelf(&mut self, now: f64) {
+        self.shelf.clear();
+        if self.expanded == Some(ActivityKind::Shelf) {
+            self.expanded = None;
+        }
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    /// File shelf mulai indeks ubin `i` (ubin terakhir "+N lagi" mewakili sisanya).
+    fn shelf_paths_from(&self, i: usize, all_rest: bool) -> Vec<PathBuf> {
+        let more = all_rest && i == view::SHELF_TILES - 1 && self.shelf.len() > view::SHELF_TILES;
+        let end = if more {
+            self.shelf.len()
+        } else {
+            (i + 1).min(self.shelf.len())
+        };
+        self.shelf
+            .get(i..end)
+            .map_or_else(Vec::new, |s| s.iter().map(|f| f.path.clone()).collect())
+    }
+
+    /// Status timer/stopwatch untuk disimpan (lihat `state.rs`).
+    pub fn saved_state(&self, now: f64) -> SavedState {
+        SavedState {
+            timer: self
+                .timer
+                .filter(|_| self.ringing_since.is_none())
+                .map(|(t, _)| (t.duration, t.remaining(now), t.is_running())),
+            stopwatch: self.stopwatch.map(|(s, _)| (s.elapsed(now), s.is_running())),
+            last_timer: self.last_timer,
+        }
+    }
+
+    /// Pulihkan status yang disimpan `ago` detik lalu.
+    pub fn restore(&mut self, s: SavedState, ago: f64, now: f64) {
+        let ago = ago.max(0.0);
+        self.last_timer = s.last_timer.max(10.0);
+        if let Some((duration, remaining, running)) = s.timer {
+            let left = if running { remaining - ago } else { remaining };
+            // Habis saat island mati: berdering jika belum lama, selain itu dibuang.
+            if left > -RING_TIMEOUT / 2.0 {
+                self.timer = Some((Countdown::restored(duration, left.max(0.0), running, now), now));
+            }
+        }
+        if let Some((elapsed, running)) = s.stopwatch {
+            let elapsed = if running { elapsed + ago } else { elapsed };
+            self.stopwatch = Some((Stopwatch::restored(elapsed, running, now), now));
+        }
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    /// `true` sekali setelah timer/stopwatch berubah (main menyimpan ke disk).
+    pub fn take_state_changed(&mut self) -> bool {
+        std::mem::take(&mut self.state_changed)
+    }
+
+    /// Roda mouse di atas island → volume (di atas timer: ubah sisa waktu).
+    pub fn on_wheel(&mut self, delta: i32, now: f64) -> Vec<Effect> {
+        if matches!(self.presentation, Presentation::Hidden) || delta == 0 {
+            return Vec::new();
+        }
+        // Di atas timer (compact/expanded): roda mengubah sisa waktu per menit.
+        if matches!(
+            self.presentation,
+            Presentation::Compact(ActivityKind::Timer) | Presentation::Expanded(ActivityKind::Timer)
+        ) && self.ringing_since.is_none()
+            && let Some((t, _)) = &mut self.timer
+        {
+            t.adjust(delta as f64 / 120.0 * TIMER_WHEEL_STEP, now);
+            self.last_timer = t.duration;
+            self.timer_quarter = -1;
+            self.state_changed = true;
+            self.dirty = true;
+            return Vec::new();
+        }
+        if !self.config.island.scroll_volume {
+            return Vec::new();
+        }
+        vec![Effect::Volume(delta as f32 / 120.0 * VOLUME_STEP)]
+    }
+
+    fn toggle_expand(&mut self, in_bubble: bool, now: f64) {
+        if matches!(self.presentation, Presentation::Alert(_)) {
+            // Klik pada alert = tutup alert.
+            self.alert = None;
+            self.recompute(now);
+            return;
+        }
+        let next = if matches!(self.presentation, Presentation::Expanded(_)) {
+            None
+        } else {
+            self.expand_target(in_bubble)
+        };
+        self.set_expanded(next, now);
+    }
+
+    fn media_toggle(&mut self, now: f64, unix_now: f64, effects: &mut Vec<Effect>) {
+        let Some(m) = &mut self.media else { return };
+        if !m.can_toggle {
+            return;
+        }
+        // Optimistis: ikon langsung berganti; GSMTC akan mengonfirmasi.
+        m.position = m.position_at(unix_now);
+        m.position_unix = unix_now;
+        m.status = if m.is_playing() {
+            PlaybackStatus::Paused
+        } else {
+            PlaybackStatus::Playing
+        };
+        self.media_idle_since = if m.is_playing() { None } else { Some(now) };
+        effects.push(Effect::Media(MediaCommand::TogglePlayPause));
+        self.recompute(now);
+        self.dirty = true;
+    }
+
+    // ---------------------------------------------------------------- input
+
+    fn progress_value(&self, x: f32, now: f64) -> Option<f32> {
+        let f = self.scene.frame_of(Key::of("progress"), now)?;
+        Some(((x - f.x) / f.w.max(1.0)).clamp(0.0, 1.0))
+    }
+
+    pub fn on_move(&mut self, x: f32, y: f32, now: f64) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.log_changes && !self.hovering {
+            println!("[{now:7.3}] hover masuk ({x:.0}, {y:.0})");
+        }
+        // Ubin file shelf diseret → drag-and-drop file keluar island.
+        if let Some(p) = &self.press
+            && let Some(Action::ShelfFile(i)) = p.action
+            && (x - p.start_x).hypot(y - p.start_y) > DRAG_START
+        {
+            let paths = self.shelf_paths_from(i as usize, true);
+            self.press = None;
+            self.shape.set_pressed(false, now, &self.motion);
+            if !paths.is_empty() {
+                effects.push(Effect::DragOut(paths));
+            }
+            self.dirty = true;
+            return effects;
+        }
+        // Swipe horizontal pada pil compact/split → island ikut bergeser (efek karet).
+        let swipeable = self.config.island.swipe_to_hide
+            && matches!(
+                self.presentation,
+                Presentation::Compact(_) | Presentation::Split { .. }
+            );
+        if let Some(p) = &mut self.press
+            && self.scrub.is_none()
+            && swipeable
+        {
+            let dx = x - p.start_x;
+            if !p.dragging && dx.abs() > DRAG_START {
+                p.dragging = true;
+                p.long_fired = true;
+                self.shape.set_pressed(false, now, &self.motion);
+                effects.push(Effect::Capture(true));
+            }
+            if p.dragging {
+                self.shape.set_drag(dx);
+                self.dirty = true;
+                return effects;
+            }
+        }
+        if !self.hovering {
+            self.hovering = true;
+            self.shape.set_hover(true, now, &self.motion);
+        }
+        self.collapse_at = None;
+        let hovered = self.scene.hit(x, y, now).map(|h| h.0);
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            self.dirty = true;
+        }
+        if self.scrub.is_some() {
+            self.scrub = self.progress_value(x, now).or(self.scrub);
+            self.dirty = true;
+        }
+        effects
+    }
+
+    pub fn on_leave(&mut self, now: f64) {
+        if self.press.as_ref().is_some_and(|p| p.dragging) {
+            self.shape.release_drag(now, &self.motion);
+        }
+        self.hovering = false;
+        self.hovered = None;
+        self.shape.set_hover(false, now, &self.motion);
+        if self.press.is_some() && self.scrub.is_none() {
+            self.press = None;
+            self.shape.set_pressed(false, now, &self.motion);
+        }
+        // Alarm timer yang berdering tetap terbuka sampai dihentikan.
+        let ringing_open =
+            self.ringing_since.is_some() && self.presentation == Presentation::Expanded(ActivityKind::Timer);
+        if matches!(self.presentation, Presentation::Expanded(_)) && self.scrub.is_none() && !ringing_open {
+            self.collapse_at = Some(now + self.config.island.auto_collapse);
+        }
+        self.dirty = true;
+    }
+
+    pub fn on_down(&mut self, button: Button, x: f32, y: f32, now: f64) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if button != Button::Left {
+            return effects;
+        }
+        self.shape.set_pressed(true, now, &self.motion);
+        let hit = self.scene.hit(x, y, now);
+        let in_bubble = self
+            .shape
+            .target()
+            .bubble_rect()
+            .is_some_and(|b| b.inflate(4.0).contains(x, y));
+        self.press = Some(Press {
+            key: hit.map(|h| h.0),
+            action: hit.map(|h| h.1),
+            at: now,
+            long_fired: false,
+            in_bubble,
+            start_x: x,
+            start_y: y,
+            dragging: false,
+        });
+        if hit.map(|h| h.1) == Some(Action::MediaSeek) {
+            self.scrub = self.progress_value(x, now);
+            effects.push(Effect::Capture(true));
+        }
+        self.dirty = true;
+        effects
+    }
+
+    pub fn on_up(&mut self, button: Button, x: f32, y: f32, now: f64, unix_now: f64) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match button {
+            Button::Right => effects.push(Effect::ContextMenu),
+            Button::Middle => self.media_toggle(now, unix_now, &mut effects),
+            Button::Left => {
+                self.shape.set_pressed(false, now, &self.motion);
+                let Some(press) = self.press.take() else {
+                    self.shape.release_drag(now, &self.motion);
+                    return effects;
+                };
+                if press.dragging {
+                    effects.push(Effect::Capture(false));
+                    if (x - press.start_x).abs() >= SWIPE_HIDE {
+                        self.hide_primary(now);
+                    }
+                    self.shape.release_drag(now, &self.motion);
+                    self.dirty = true;
+                    return effects;
+                }
+                if let Some(value) = self.scrub.take() {
+                    effects.push(Effect::Capture(false));
+                    if let Some(m) = &mut self.media {
+                        let target = value as f64 * m.duration;
+                        m.position = target;
+                        m.position_unix = unix_now;
+                        effects.push(Effect::Media(MediaCommand::Seek(target)));
+                    }
+                } else if !press.long_fired {
+                    let still_on = self.scene.hit(x, y, now).map(|h| h.0);
+                    match press.action {
+                        Some(action) if still_on == press.key => {
+                            self.perform(action, now, unix_now, &mut effects)
+                        }
+                        Some(_) => {}
+                        None => self.click_pill(press.in_bubble, now, &mut effects),
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+        effects
+    }
+
+    fn perform(&mut self, action: Action, now: f64, unix_now: f64, effects: &mut Vec<Effect>) {
+        match action {
+            Action::MediaToggle => self.media_toggle(now, unix_now, effects),
+            Action::MediaNext => effects.push(Effect::Media(MediaCommand::Next)),
+            Action::MediaPrevious => effects.push(Effect::Media(MediaCommand::Previous)),
+            Action::MediaSeek => {}
+            Action::OpenSource => {
+                if let Some(m) = &self.media {
+                    effects.push(Effect::OpenSource(m.app_id.clone()));
+                }
+                self.set_expanded(None, now);
+            }
+            Action::StopwatchToggle => {
+                if let Some((sw, _)) = &mut self.stopwatch {
+                    sw.toggle(now);
+                    self.state_changed = true;
+                }
+            }
+            Action::StopwatchStop => self.stop_stopwatch(now),
+            Action::TimerToggle => self.toggle_timer(now),
+            Action::TimerCancel => self.cancel_timer(now),
+            Action::TimerRepeat => self.repeat_timer(now),
+            Action::OpenNotification => {
+                if let Some(a) = self.alert.take() {
+                    if let AlertKind::Notification { app_id, .. } = a.kind {
+                        effects.push(Effect::OpenSource(app_id));
+                    }
+                    self.recompute(now);
+                }
+            }
+            Action::ShelfShare => {
+                if !self.shelf.is_empty() {
+                    effects.push(Effect::Share(self.shelf.iter().map(|f| f.path.clone()).collect()));
+                }
+            }
+            Action::ShelfClear => self.clear_shelf(now),
+            Action::ShelfFile(i) => {
+                if let Some(path) = self.shelf_paths_from(i as usize, false).pop() {
+                    effects.push(Effect::OpenFile(path));
+                    self.set_expanded(None, now);
+                }
+            }
+        }
+    }
+
+    pub fn on_hotkey(&mut self, key: Hotkey, now: f64) -> Vec<Effect> {
+        match key {
+            Hotkey::Quit => return vec![Effect::Quit],
+            Hotkey::Stopwatch => {
+                if self.stopwatch.is_some() {
+                    self.stop_stopwatch(now)
+                } else {
+                    self.start_stopwatch(now)
+                }
+            }
+            Hotkey::Timer => {
+                if self.timer.is_some() {
+                    self.toggle_timer(now)
+                } else {
+                    self.start_timer(self.last_timer, now)
+                }
+            }
+            Hotkey::Expand => self.toggle_expand(false, now),
+            Hotkey::Debug => self.debug = !self.debug,
+        }
+        self.dirty = true;
+        Vec::new()
+    }
+
+    /// Teks petunjuk hotkey di menu ("\tCtrl+Alt+S"), kosong bila hotkey dimatikan/tidak valid.
+    fn hint(spec: &str) -> String {
+        match HotkeySpec::parse(spec) {
+            Ok(Some(h)) => format!("\t{h}"),
+            _ => String::new(),
+        }
+    }
+
+    /// Menu klik kanan pada island.
+    pub fn menu_items(&self) -> Vec<MenuItem> {
+        let s = i18n::s();
+        let keys = &self.config.hotkeys;
+        let mut items = Vec::new();
+        if let Some(m) = &self.media {
+            items.push(MenuItem::new(MENU_OPEN, i18n::open_app(&m.app_name)));
+            items.push(MenuItem::new(
+                MENU_TOGGLE,
+                if m.is_playing() { s.pause } else { s.play },
+            ));
+        }
+        let sw = if self.stopwatch.is_some() {
+            s.stop_stopwatch
+        } else {
+            s.start_stopwatch
+        };
+        items.push(MenuItem::new(
+            MENU_STOPWATCH,
+            format!("{sw}{}", Self::hint(&keys.stopwatch)),
+        ));
+        match &self.timer {
+            None => {
+                for (i, minutes) in self.config.timer.presets.iter().enumerate() {
+                    let hint = if (*minutes as f64 * 60.0 - self.last_timer).abs() < 0.5 {
+                        Self::hint(&keys.timer)
+                    } else {
+                        String::new()
+                    };
+                    items.push(MenuItem::new(
+                        MENU_TIMER_PRESET + i as u32,
+                        format!("{}{hint}", i18n::timer_minutes(*minutes)),
+                    ));
+                }
+            }
+            Some((t, _)) => {
+                let label = if t.is_running() {
+                    s.pause_timer
+                } else {
+                    s.resume_timer
+                };
+                if self.ringing_since.is_none() {
+                    items.push(MenuItem::new(
+                        MENU_TIMER_TOGGLE,
+                        format!("{label}{}", Self::hint(&keys.timer)),
+                    ));
+                }
+                items.push(MenuItem::new(MENU_TIMER_CANCEL, s.cancel_timer));
+            }
+        }
+        if self.primary_activity().is_some() {
+            items.push(MenuItem::new(MENU_HIDE, s.hide_activity));
+        }
+        if !self.hidden.is_empty() {
+            items.push(MenuItem::new(MENU_UNHIDE, s.show_hidden));
+        }
+        if !self.shelf.is_empty() {
+            items.push(MenuItem::new(
+                MENU_SHELF_CLEAR,
+                i18n::clear_shelf(self.shelf.len()),
+            ));
+        }
+        let banners = if self.config.notifications.enabled {
+            s.banners_off
+        } else {
+            s.banners_on
+        };
+        items.push(MenuItem::new(MENU_NOTIFICATIONS, banners));
+        items.push(MenuItem::separator());
+        items.push(MenuItem::new(MENU_SETTINGS, s.settings));
+        items.push(MenuItem::new(
+            MENU_QUIT,
+            format!("{}{}", s.quit, Self::hint(&keys.quit)),
+        ));
+        items
+    }
+
+    /// Menu klik kanan pada ikon tray.
+    pub fn tray_menu_items(&self) -> Vec<MenuItem> {
+        let s = i18n::s();
+        vec![
+            MenuItem::new(MENU_SETTINGS, s.settings),
+            MenuItem::new(
+                MENU_PAUSE,
+                if self.paused {
+                    s.resume_island
+                } else {
+                    s.pause_island
+                },
+            ),
+            MenuItem::new(MENU_OPEN_CONFIG, s.open_config),
+            MenuItem::new(MENU_AUTOSTART, s.start_with_windows).checked(self.config.general.autostart),
+            MenuItem::separator(),
+            MenuItem::new(MENU_QUIT, s.quit),
+        ]
+    }
+
+    /// Ubah config dari menu → simpan (hot reload menerapkannya kembali, tanpa efek ganda).
+    fn change_config(&mut self, now: f64, effects: &mut Vec<Effect>, f: impl FnOnce(&mut Config)) {
+        let mut config = self.config.clone();
+        f(&mut config);
+        self.apply_config(config.clone(), now);
+        effects.push(Effect::SaveConfig(Box::new(config)));
+    }
+
+    pub fn on_menu(&mut self, id: u32, now: f64, unix_now: f64) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match id {
+            MENU_OPEN => {
+                if let Some(m) = &self.media {
+                    effects.push(Effect::OpenSource(m.app_id.clone()));
+                }
+            }
+            MENU_TOGGLE => self.media_toggle(now, unix_now, &mut effects),
+            MENU_STOPWATCH => effects.extend(self.on_hotkey(Hotkey::Stopwatch, now)),
+            MENU_TIMER_TOGGLE => self.toggle_timer(now),
+            MENU_TIMER_CANCEL => self.cancel_timer(now),
+            MENU_HIDE => self.hide_primary(now),
+            MENU_UNHIDE => self.unhide_all(now),
+            MENU_SHELF_CLEAR => self.clear_shelf(now),
+            MENU_NOTIFICATIONS => self.change_config(now, &mut effects, |c| {
+                c.notifications.enabled = !c.notifications.enabled
+            }),
+            MENU_SETTINGS => effects.push(Effect::OpenSettings),
+            MENU_OPEN_CONFIG => effects.push(Effect::OpenConfig),
+            MENU_PAUSE => {
+                self.paused = !self.paused;
+                if self.paused {
+                    self.alert = None;
+                    self.expanded = None;
+                }
+                self.recompute(now);
+            }
+            MENU_AUTOSTART => {
+                self.change_config(now, &mut effects, |c| c.general.autostart = !c.general.autostart)
+            }
+            id if (MENU_TIMER_PRESET..MENU_TIMER_PRESET + 16).contains(&id) => {
+                if let Some(minutes) = self.config.timer.presets.get((id - MENU_TIMER_PRESET) as usize) {
+                    self.start_timer(*minutes as f64 * 60.0, now);
+                }
+            }
+            MENU_QUIT => effects.push(Effect::Quit),
+            _ => {}
+        }
+        self.dirty = true;
+        effects
+    }
+
+    // ---------------------------------------------------------------- waktu
+
+    /// Timer: long-press, auto-collapse, media hilang/menganggur, detik stopwatch, timer
+    /// hitung mundur. Mengembalikan efek (mis. suara alarm).
+    pub fn tick(&mut self, now: f64) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        self.tick_timer(now, &mut effects);
+        self.expire_hidden(now);
+        if let Some(t) = self.media_gone_since
+            && now - t >= MEDIA_GONE_GRACE
+        {
+            self.media = None;
+            self.media_gone_since = None;
+            self.media_idle_since = None;
+        }
+        if let Some(p) = &mut self.press
+            && !p.long_fired
+            && self.scrub.is_none()
+            && now - p.at >= LONG_PRESS
+        {
+            p.long_fired = true;
+            let in_bubble = p.in_bubble;
+            if !matches!(self.presentation, Presentation::Expanded(_)) {
+                self.shape.set_pressed(false, now, &self.motion);
+                self.expanded = self.expand_target(in_bubble);
+            }
+        }
+        if let Some(t) = self.collapse_at
+            && now >= t
+        {
+            self.collapse_at = None;
+            self.expanded = None;
+        }
+        if let Some((sw, _)) = &self.stopwatch {
+            let second = sw.elapsed(now).floor() as i64;
+            if second != self.stopwatch_second {
+                self.stopwatch_second = second;
+                self.dirty = true;
+            }
+        }
+        // Kursor di atas banner notifikasi → banner bertahan.
+        if self.hovering
+            && let Some(a) = &mut self.alert
+            && matches!(a.kind, AlertKind::Notification { .. })
+        {
+            a.until = a.until.max(now + BANNER_HOLD);
+        }
+        if let Some(a) = &self.alert {
+            if now >= a.until {
+                self.alert = None;
+            } else if a.kind == AlertKind::Unlocked && !self.unlock_open && now - a.since >= UNLOCK_STAGE {
+                // Tahap kedua animasi unlock: gembok terbuka.
+                self.unlock_open = true;
+                self.dirty = true;
+            }
+        }
+        self.next_notification(now);
+        self.retain_notification_icons();
+        self.recompute(now);
+        effects
+    }
+
+    /// Waktu terdekat (jam aplikasi) saat `tick` perlu dipanggil lagi.
+    pub fn next_deadline(&self, now: f64) -> Option<f64> {
+        let mut d: Option<f64> = None;
+        let mut add = |t: f64| d = Some(d.map_or(t, |x: f64| x.min(t)));
+        if let Some((t, _)) = &self.timer {
+            match self.ringing_since {
+                Some(since) => {
+                    add(self.last_ring + RING_REPEAT);
+                    add(since + RING_TIMEOUT);
+                }
+                None if t.is_running() => {
+                    if let Some(end) = t.ends_at() {
+                        add(end);
+                    }
+                    let r = t.remaining(now) * 4.0;
+                    add(now + ((r - r.floor()) / 4.0).max(0.005));
+                }
+                None => {}
+            }
+        }
+        for (_, until) in &self.hidden {
+            if let Hidden::Until(t) = until {
+                add(*t);
+            }
+        }
+        if let Some(a) = &self.alert {
+            add(a.until);
+            if a.kind == AlertKind::Unlocked && !self.unlock_open {
+                add(a.since + UNLOCK_STAGE);
+            }
+        }
+        if let Some(t) = self.collapse_at {
+            add(t);
+        }
+        if let Some(p) = &self.press
+            && !p.long_fired
+            && self.scrub.is_none()
+        {
+            add(p.at + LONG_PRESS);
+        }
+        if let Some(t) = self.media_gone_since {
+            add(t + MEDIA_GONE_GRACE);
+        }
+        if let (Some(t), Some(m)) = (self.media_idle_since, &self.media)
+            && !m.is_playing()
+            && now - t < self.config.media.linger
+        {
+            add(t + self.config.media.linger);
+        }
+        if let Some((sw, _)) = &self.stopwatch
+            && sw.is_running()
+        {
+            add(now + (1.0 - sw.elapsed(now).fract()).max(0.01));
+        }
+        d
+    }
+
+    // ---------------------------------------------------------------- frame
+
+    pub fn needs_frame(&self, now: f64) -> bool {
+        self.dirty || self.is_animating(now)
+    }
+
+    pub fn is_animating(&self, now: f64) -> bool {
+        self.shape.is_animating(now) || self.scene.is_animating(now)
+    }
+
+    /// Konten yang butuh frame penuh terus-menerus (≈60 fps): marquee & progress saat media
+    /// expanded, stopwatch expanded yang berjalan. Bar visualizer TIDAK termasuk (lihat
+    /// `bars_live`): bar dianimasikan DWM tanpa frame penuh.
+    pub fn live_frames(&self) -> bool {
+        match self.presentation {
+            Presentation::Expanded(ActivityKind::Media) => true,
+            Presentation::Expanded(ActivityKind::Stopwatch) => {
+                self.stopwatch.as_ref().is_some_and(|(s, _)| s.is_running())
+            }
+            _ => false,
+        }
+    }
+
+    /// Bar visualizer terlihat dan musik diputar → level audio perlu dikirim terus.
+    pub fn bars_live(&self) -> bool {
+        if !self.config.media.visualizer {
+            return false;
+        }
+        matches!(
+            self.presentation,
+            Presentation::Compact(ActivityKind::Media)
+                | Presentation::Split {
+                    primary: ActivityKind::Media,
+                    ..
+                }
+                | Presentation::Expanded(ActivityKind::Media)
+        ) && self.media.as_ref().is_some_and(|m| m.is_playing())
+    }
+
+    /// Capture audio hanya saat bar visualizer terlihat dan musik diputar.
+    pub fn audio_wanted(&self) -> bool {
+        self.bars_live()
+    }
+
+    /// Semua gambar yang mungkin digambar: album art, ikon notifikasi, thumbnail shelf.
+    pub fn images(&self) -> Vec<&Artwork> {
+        let mut list: Vec<&Artwork> = self
+            .media
+            .as_ref()
+            .and_then(|m| m.artwork.as_ref())
+            .into_iter()
+            .collect();
+        list.extend(self.notification_icons.values());
+        list.extend(self.shelf.iter().filter_map(|f| f.icon.as_ref()));
+        list
+    }
+
+    /// Buang ikon notifikasi yang tidak lagi dipakai banner tampil/antre.
+    fn retain_notification_icons(&mut self) {
+        if self.notification_icons.is_empty() {
+            return;
+        }
+        let icon_of = |k: &AlertKind| match k {
+            AlertKind::Notification { icon, .. } => *icon,
+            _ => None,
+        };
+        let mut used: Vec<u64> = self
+            .notification_queue
+            .iter()
+            .filter_map(|(k, _)| icon_of(k))
+            .collect();
+        used.extend(self.alert.as_ref().and_then(|a| icon_of(&a.kind)));
+        self.notification_icons.retain(|id, _| used.contains(id));
+    }
+
+    pub fn hovered(&self) -> Option<Key> {
+        self.hovered
+    }
+
+    pub fn pressed_key(&self) -> Option<Key> {
+        self.press.as_ref().and_then(|p| p.key)
+    }
+
+    pub fn scrubbing(&self) -> bool {
+        self.scrub.is_some()
+    }
+
+    /// Bangun ulang layout dan sinkronkan scene.
+    pub fn update_scene(&mut self, now: f64, unix_now: f64) {
+        let shelf: Vec<ShelfFileView> = self
+            .shelf
+            .iter()
+            .map(|f| ShelfFileView {
+                id: f.id,
+                name: f.name.clone(),
+                has_icon: f.icon.is_some(),
+            })
+            .collect();
+        let stopwatch = self.stopwatch.map(|(s, _)| StopwatchView {
+            elapsed: s.elapsed(now),
+            running: s.is_running(),
+        });
+        let vm = ViewModel {
+            media: self.media.as_ref(),
+            now_unix: unix_now,
+            scrub: self.scrub,
+            stopwatch,
+            timer: self.timer_view(now),
+            shelf: (!self.shelf.is_empty() || self.drop_hover).then_some(shelf.as_slice()),
+            privacy: self.privacy.strongest(),
+            alert: self.alert.as_ref(),
+            now,
+        };
+        let mut layout = view::build(self.presentation, &self.shape.target(), &vm);
+        if !self.config.media.visualizer {
+            layout.retain(|n| n.key != Key::of("bars"));
+        }
+        let delay = if self.fresh { APPEAR_DELAY } else { 0.0 };
+        self.scene.sync(layout, self.morph, delay, now, &self.motion);
+        self.fresh = false;
+    }
+
+    pub fn geometry(&self, now: f64) -> ShapeGeometry {
+        self.shape.geometry(now)
+    }
+
+    pub fn placed(&self, now: f64) -> Vec<Placed<'_>> {
+        self.scene.placed(now)
+    }
+
+    pub fn fully_hidden(&self, now: f64) -> bool {
+        self.shape.fully_hidden(now)
+    }
+
+    /// Area klik: bentuk akhir; selama transisi, gabungan bentuk awal & akhir (jendela hit
+    /// tidak terlihat, jadi tidak perlu dipindah tiap frame).
+    pub fn hit_shape(&mut self, now: f64) -> HitShape {
+        if self.shape.is_animating(now)
+            && let Some(r) = self.hit_transition
+        {
+            return HitShape {
+                pill: r,
+                radius: (r.h / 2.0).min(17.0),
+                bubble: None,
+            };
+        }
+        self.hit_transition = None;
+        let t = self.shape.target();
+        HitShape {
+            pill: t.pill_rect(),
+            radius: (t.h / 2.0).min(t.w / 2.0).min(42.0),
+            bubble: t.bubble_rect(),
+        }
+    }
+
+    pub fn after_frame(&mut self, now: f64) {
+        self.scene.collect(now);
+        self.shape.settle(now);
+        self.dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn media(status: PlaybackStatus) -> MediaSnapshot {
+        MediaSnapshot {
+            app_id: "Spotify.exe".into(),
+            app_name: "Spotify".into(),
+            title: "Lagu".into(),
+            artist: "Artis".into(),
+            album: String::new(),
+            status,
+            can_toggle: true,
+            can_next: true,
+            can_previous: true,
+            can_seek: true,
+            position: 10.0,
+            duration: 200.0,
+            position_unix: 0.0,
+            rate: 1.0,
+            artwork: None,
+        }
+    }
+
+    #[test]
+    fn playing_media_shows_compact_then_click_expands() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media(PlaybackStatus::Playing)), 0.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+        app.update_scene(0.0, 0.0);
+        app.after_frame(5.0);
+        // Klik di tengah pil (bukan tombol) → expand.
+        let r = ShapeTarget::for_presentation(app.presentation()).pill_rect();
+        app.on_down(Button::Left, r.center_x(), r.center_y(), 5.0);
+        app.on_up(Button::Left, r.center_x(), r.center_y(), 5.05, 0.0);
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Media));
+    }
+
+    #[test]
+    fn paused_media_lingers_then_hides() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media(PlaybackStatus::Paused)), 0.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+        assert_eq!(app.next_deadline(1.0), Some(app.config.media.linger));
+        app.tick(app.config.media.linger + 0.1);
+        assert_eq!(app.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn media_gone_waits_for_grace_period() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media(PlaybackStatus::Playing)), 0.0);
+        app.on_media(None, 1.0);
+        app.tick(1.5);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+        app.tick(1.0 + MEDIA_GONE_GRACE + 0.01);
+        assert_eq!(app.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn stopwatch_with_media_splits_and_leave_collapses() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media(PlaybackStatus::Playing)), 0.0);
+        app.start_stopwatch(1.0);
+        assert!(matches!(app.presentation(), Presentation::Split { .. }));
+        app.set_expanded(Some(ActivityKind::Stopwatch), 2.0);
+        assert_eq!(
+            app.presentation(),
+            Presentation::Expanded(ActivityKind::Stopwatch)
+        );
+        app.on_leave(3.0);
+        app.tick(3.0 + app.config.island.auto_collapse + 0.01);
+        assert!(matches!(app.presentation(), Presentation::Split { .. }));
+    }
+
+    #[test]
+    fn fullscreen_hides_island() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media(PlaybackStatus::Playing)), 0.0);
+        app.set_fullscreen(true, 1.0);
+        assert_eq!(app.presentation(), Presentation::Hidden);
+        assert!(!app.audio_wanted());
+        app.set_fullscreen(false, 2.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+    }
+
+    #[test]
+    fn toggle_is_optimistic() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media(PlaybackStatus::Playing)), 0.0);
+        let effects = app.on_up(Button::Middle, 0.0, 0.0, 1.0, 100.0);
+        assert_eq!(effects, vec![Effect::Media(MediaCommand::TogglePlayPause)]);
+        assert!(!app.media.as_ref().unwrap().is_playing());
+    }
+}
+
+#[cfg(test)]
+mod demo_sequence {
+    use super::*;
+    use crate::demo::{self, SCRIPT};
+
+    /// Jalankan seluruh skenario; kembalikan log (waktu, presentasi, alert).
+    fn run_all() -> Vec<(f64, Presentation, Option<String>)> {
+        let mut app = App::new(Motion::default());
+        let (mut track, mut log, mut t, mut step) = (1, Vec::new(), 0.0, 0);
+        while let Some(&(at, s)) = SCRIPT.get(step) {
+            while t >= at && step < SCRIPT.len() {
+                let s = SCRIPT[step].1;
+                step += 1;
+                if !demo::apply(s, &mut app, t, 1000.0 + t, &mut track, &mut 0.0) {
+                    return log;
+                }
+                if step < SCRIPT.len() && t < SCRIPT[step].0 {
+                    break;
+                }
+            }
+            let _ = s;
+            app.tick(t);
+            app.update_scene(t, 1000.0 + t);
+            app.after_frame(t);
+            let alert = app
+                .alert
+                .as_ref()
+                .map(|a| format!("{:?}", a.kind).chars().take(40).collect());
+            if log
+                .last()
+                .map(|(_, p, a): &(f64, Presentation, Option<String>)| (*p, a.clone()))
+                != Some((app.presentation(), alert.clone()))
+            {
+                log.push((t, app.presentation(), alert));
+            }
+            t += 1.0 / 60.0;
+        }
+        log
+    }
+
+    #[test]
+    fn demo_full_script() {
+        let log = run_all();
+        for (t, p, a) in &log {
+            println!("{t:6.2} {p:?} {a:?}");
+        }
+    }
+
+    #[test]
+    fn demo_script_presentations() {
+        let mut app = App::new(Motion::default());
+        let mut track = 1;
+        let mut log = Vec::new();
+        let mut t = 0.0;
+        let mut step = 0;
+        while t < 11.5 {
+            while let Some(&(at, s)) = SCRIPT.get(step) {
+                if t < at {
+                    break;
+                }
+                step += 1;
+                demo::apply(s, &mut app, t, 1000.0 + t, &mut track, &mut 0.0);
+            }
+            app.tick(t);
+            app.update_scene(t, 1000.0 + t);
+            app.after_frame(t);
+            if log.last().map(|(_, p)| *p) != Some(app.presentation()) {
+                log.push((t, app.presentation()));
+            }
+            t += 1.0 / 144.0;
+        }
+        for (t, p) in &log {
+            println!("{t:6.2} {p:?}");
+        }
+        assert!(
+            log.iter()
+                .any(|(_, p)| *p == Presentation::Expanded(ActivityKind::Stopwatch))
+        );
+    }
+}
+
+#[cfg(test)]
+mod hud_tests {
+    use super::*;
+    use island_core::AlertSize;
+
+    fn power(ac: bool, percent: u8, saver: bool) -> PowerStatus {
+        PowerStatus {
+            battery: true,
+            ac,
+            percent: Some(percent),
+            saver,
+        }
+    }
+
+    #[test]
+    fn first_power_sample_is_only_a_baseline() {
+        let mut app = App::new(Motion::default());
+        app.on_power(power(true, 80, false), 0.0);
+        assert_eq!(app.presentation(), Presentation::Idle);
+        app.on_power(power(false, 80, false), 1.0);
+        assert_eq!(app.presentation(), Presentation::Alert(AlertSize::Large));
+        assert_eq!(
+            app.alert.as_ref().unwrap().kind,
+            AlertKind::Power {
+                charging: false,
+                percent: Some(80)
+            }
+        );
+    }
+
+    #[test]
+    fn low_battery_only_when_crossing_threshold() {
+        let mut app = App::new(Motion::default());
+        app.on_power(power(false, 22, false), 0.0);
+        app.on_power(power(false, 21, false), 1.0);
+        assert!(app.alert.is_none());
+        app.on_power(power(false, 20, false), 2.0);
+        assert_eq!(
+            app.alert.as_ref().unwrap().kind,
+            AlertKind::LowBattery { percent: 20 }
+        );
+    }
+
+    #[test]
+    fn alert_expires_and_returns_to_previous_presentation() {
+        let mut app = App::new(Motion::default());
+        app.start_stopwatch(0.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Stopwatch));
+        app.show_alert(
+            AlertKind::Volume {
+                level: 0.4,
+                muted: false,
+            },
+            1.0,
+        );
+        assert_eq!(app.presentation(), Presentation::Alert(AlertSize::Large));
+        // Perubahan volume beruntun memperpanjang alert yang sama.
+        app.show_alert(
+            AlertKind::Volume {
+                level: 0.5,
+                muted: false,
+            },
+            2.0,
+        );
+        app.tick(3.0);
+        assert!(app.alert.is_some());
+        app.tick(3.7);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Stopwatch));
+    }
+
+    #[test]
+    fn alert_never_interrupts_expanded_or_fullscreen() {
+        let mut app = App::new(Motion::default());
+        app.start_stopwatch(0.0);
+        app.set_expanded(Some(ActivityKind::Stopwatch), 0.5);
+        app.show_alert(AlertKind::Mic { muted: true }, 1.0);
+        assert_eq!(
+            app.presentation(),
+            Presentation::Expanded(ActivityKind::Stopwatch)
+        );
+        app.set_expanded(None, 2.0);
+        app.set_fullscreen(true, 2.0);
+        app.show_alert(AlertKind::Mic { muted: true }, 3.0);
+        assert_eq!(app.presentation(), Presentation::Hidden);
+    }
+
+    #[test]
+    fn wheel_maps_to_volume_steps() {
+        let mut app = App::new(Motion::default());
+        assert_eq!(app.on_wheel(120, 0.0), vec![Effect::Volume(VOLUME_STEP)]);
+        assert_eq!(app.on_wheel(-240, 0.0), vec![Effect::Volume(-2.0 * VOLUME_STEP)]);
+    }
+}
+
+#[cfg(test)]
+mod multi_tests {
+    use super::*;
+
+    fn media() -> MediaSnapshot {
+        MediaSnapshot {
+            app_id: "Spotify.exe".into(),
+            app_name: "Spotify".into(),
+            title: "Lagu".into(),
+            artist: "Artis".into(),
+            album: String::new(),
+            status: PlaybackStatus::Playing,
+            can_toggle: true,
+            can_next: true,
+            can_previous: true,
+            can_seek: true,
+            position: 10.0,
+            duration: 200.0,
+            position_unix: 0.0,
+            rate: 1.0,
+            artwork: None,
+        }
+    }
+
+    fn split(primary: ActivityKind, secondary: ActivityKind) -> Presentation {
+        Presentation::Split { primary, secondary }
+    }
+
+    #[test]
+    fn three_activities_queue_and_promote() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media()), 0.0);
+        app.start_timer(60.0, 1.0);
+        app.start_stopwatch(2.0);
+        assert_eq!(
+            app.presentation(),
+            split(ActivityKind::Media, ActivityKind::Timer)
+        );
+        app.cancel_timer(3.0);
+        assert_eq!(
+            app.presentation(),
+            split(ActivityKind::Media, ActivityKind::Stopwatch)
+        );
+    }
+
+    #[test]
+    fn ringing_timer_takes_over_and_plays_sound_until_stopped() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media()), 0.0);
+        app.start_stopwatch(0.5);
+        app.start_timer(5.0, 1.0);
+        let effects = app.tick(6.0);
+        assert_eq!(effects, vec![Effect::Sound(Sound::TimerDone)]);
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Timer));
+        // Kursor keluar tidak menutup alarm.
+        app.on_leave(6.5);
+        assert!(app.tick(7.0).is_empty(), "belum waktunya bunyi ulang");
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Timer));
+        // Suara diulang tiap RING_REPEAT detik.
+        assert_eq!(app.tick(8.6), vec![Effect::Sound(Sound::TimerDone)]);
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Timer));
+        app.cancel_timer(10.0);
+        assert_eq!(
+            app.presentation(),
+            split(ActivityKind::Media, ActivityKind::Stopwatch)
+        );
+    }
+
+    #[test]
+    fn ringing_stops_by_itself_after_timeout() {
+        let mut app = App::new(Motion::default());
+        app.start_timer(1.0, 0.0);
+        app.tick(1.0);
+        app.tick(1.0 + RING_TIMEOUT + 0.1);
+        assert_eq!(app.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn swipe_hides_primary_until_media_changes() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media()), 0.0);
+        app.start_stopwatch(1.0);
+        app.update_scene(1.0, 0.0);
+        app.after_frame(5.0);
+        let (x, y) = app.pill_center();
+        app.on_down(Button::Left, x, y, 5.0);
+        let fx = app.on_move(x + 20.0, y, 5.05);
+        assert_eq!(fx, vec![Effect::Capture(true)]);
+        let fx = app.on_up(Button::Left, x + 60.0, y, 5.1, 0.0);
+        assert_eq!(fx, vec![Effect::Capture(false)]);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Stopwatch));
+        // Lagu berganti → media muncul lagi.
+        let mut next = media();
+        next.title = "Lagu lain".into();
+        app.on_media(Some(next), 6.0);
+        app.tick(6.0);
+        assert_eq!(
+            app.presentation(),
+            split(ActivityKind::Media, ActivityKind::Stopwatch)
+        );
+    }
+
+    #[test]
+    fn short_drag_is_not_a_swipe() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media()), 0.0);
+        app.update_scene(0.0, 0.0);
+        app.after_frame(5.0);
+        let (x, y) = app.pill_center();
+        app.on_down(Button::Left, x, y, 5.0);
+        app.on_move(x + 20.0, y, 5.05);
+        app.on_up(Button::Left, x + 20.0, y, 5.1, 0.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+    }
+
+    #[test]
+    fn alert_over_split_returns_to_split() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(media()), 0.0);
+        app.start_timer(600.0, 0.5);
+        app.show_alert(
+            AlertKind::Volume {
+                level: 0.3,
+                muted: false,
+            },
+            1.0,
+        );
+        assert!(matches!(app.presentation(), Presentation::Alert(_)));
+        app.tick(3.0);
+        assert_eq!(
+            app.presentation(),
+            split(ActivityKind::Media, ActivityKind::Timer)
+        );
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    #[test]
+    fn drag_offset_returns_to_center_after_release() {
+        let mut app = App::new(Motion::default());
+        app.start_stopwatch(0.0);
+        app.start_timer(600.0, 0.1);
+        app.update_scene(0.2, 0.0);
+        app.after_frame(5.0);
+        let center = app.geometry(5.0).cx;
+        let (x, y) = app.pill_center();
+        app.on_down(Button::Left, x, y, 5.0);
+        app.on_move(x + 30.0, y, 5.05);
+        let during = app.geometry(5.06).cx;
+        assert!(during > center + 10.0, "pil ikut seretan: {during} vs {center}");
+        app.on_up(Button::Left, x + 68.0, y, 5.1, 0.0);
+        for i in 0..400 {
+            let t = 5.1 + i as f64 / 144.0;
+            app.tick(t);
+            app.update_scene(t, 0.0);
+            app.after_frame(t);
+        }
+        let g = app.geometry(9.0);
+        let target = ShapeTarget::for_presentation(app.presentation())
+            .pill_rect()
+            .center_x();
+        assert!(g.shift_x.abs() < 0.05, "shift_x tersisa {}", g.shift_x);
+        assert!((g.cx - target).abs() < 0.1, "cx {} target {}", g.cx, target);
+    }
+}
+
+#[cfg(test)]
+mod phase5_tests {
+    use super::*;
+    use island_core::AlertSize;
+    use island_providers::notifications::NotificationEvent;
+
+    fn notif(id: u32, call: bool) -> NotificationEvent {
+        NotificationEvent {
+            id,
+            app_id: "WhatsApp".into(),
+            app_name: "WhatsApp".into(),
+            title: format!("Pesan {id}"),
+            body: "Halo".into(),
+            icon: None,
+            is_call: call,
+        }
+    }
+
+    fn banner_id(app: &App) -> Option<u32> {
+        match app.alert.as_ref().map(|a| &a.kind) {
+            Some(AlertKind::Notification { id, .. }) => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn file(name: &str) -> ShelfFile {
+        let path = PathBuf::from(format!("C:\\tmp\\{name}"));
+        ShelfFile {
+            id: island_providers::files::file_id(&path),
+            name: name.into(),
+            path,
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn notifications_queue_and_calls_jump_ahead() {
+        let mut app = App::new(Motion::default());
+        app.on_notification(notif(1, false), 0.0);
+        assert_eq!(app.presentation(), Presentation::Alert(AlertSize::Banner));
+        app.on_notification(notif(2, false), 0.5);
+        assert_eq!(banner_id(&app), Some(1), "banner tampil tidak disela");
+        // Panggilan menyela; banner 1 kembali ke depan antrean.
+        app.on_notification(notif(3, true), 1.0);
+        assert_eq!(banner_id(&app), Some(3));
+        app.tick(1.0 + 15.1);
+        assert_eq!(banner_id(&app), Some(1));
+        app.tick(16.1 + 5.1);
+        assert_eq!(banner_id(&app), Some(2));
+        app.tick(21.2 + 5.1);
+        assert_eq!(banner_id(&app), None);
+    }
+
+    #[test]
+    fn hover_keeps_banner_and_click_opens_app() {
+        let mut app = App::new(Motion::default());
+        app.on_notification(notif(1, false), 0.0);
+        let (x, y) = app.pill_center();
+        app.on_move(x, y, 0.5);
+        app.tick(6.0);
+        assert_eq!(banner_id(&app), Some(1), "kursor di atas banner → tetap");
+        app.update_scene(1.0, 0.0);
+        app.update_scene(6.0, 0.0);
+        app.on_down(Button::Left, x, y, 6.0);
+        let effects = app.on_up(Button::Left, x, y, 6.05, 0.0);
+        assert!(
+            effects.contains(&Effect::OpenSource("WhatsApp".into())),
+            "{effects:?}"
+        );
+        assert_eq!(banner_id(&app), None);
+    }
+
+    #[test]
+    fn focus_silences_banners_but_not_calls() {
+        let mut app = App::new(Motion::default());
+        app.on_focus(false, 0.0);
+        assert!(app.alert.is_none(), "status awal hanya acuan");
+        app.on_focus(true, 1.0);
+        assert_eq!(
+            app.alert.as_ref().unwrap().kind,
+            AlertKind::Focus { active: true }
+        );
+        app.tick(10.0);
+        app.on_notification(notif(1, false), 10.0);
+        assert_eq!(banner_id(&app), None);
+        app.on_notification(notif(2, true), 11.0);
+        assert_eq!(banner_id(&app), Some(2));
+        app.config.notifications.enabled = false;
+        app.on_notification(notif(4, true), 30.0);
+        assert!(app.notification_queue.is_empty());
+    }
+
+    #[test]
+    fn privacy_indicator_widens_pill_and_alerts_once() {
+        let mut app = App::new(Motion::default());
+        let idle_w = app.shape.target().w;
+        app.on_privacy(PrivacyState::default(), 0.0);
+        let mut s = PrivacyState::default();
+        s.microphone.push("Zoom".into());
+        app.on_privacy(s.clone(), 1.0);
+        assert_eq!(
+            app.alert.as_ref().unwrap().kind,
+            AlertKind::Privacy {
+                kind: PrivacyKind::Microphone,
+                app: "Zoom".into()
+            }
+        );
+        app.tick(10.0);
+        assert!(app.shape.target().indicator);
+        assert_eq!(app.shape.target().w, idle_w + island_core::shape::INDICATOR_W);
+        app.on_privacy(s, 11.0);
+        assert!(app.alert.is_none(), "status sama → tanpa alert baru");
+        app.on_privacy(PrivacyState::default(), 12.0);
+        assert!(!app.shape.target().indicator);
+    }
+
+    #[test]
+    fn shelf_drop_flow_and_drag_out() {
+        let mut app = App::new(Motion::default());
+        app.set_drop_hover(true, 0.0);
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Shelf));
+        app.set_drop_hover(false, 0.5);
+        assert_eq!(app.presentation(), Presentation::Idle, "batal → kembali idle");
+        app.set_drop_hover(true, 1.0);
+        app.add_files(vec![file("a.pdf"), file("b.png"), file("a.pdf")], 1.2);
+        assert_eq!(app.shelf.len(), 2, "duplikat diabaikan");
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Shelf));
+        app.tick(1.2 + SHELF_PEEK + 0.01);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Shelf));
+        // Buka lagi, tekan ubin pertama lalu seret → drag keluar.
+        app.set_expanded(Some(ActivityKind::Shelf), 5.0);
+        app.update_scene(5.0, 0.0);
+        let tile = app
+            .scene
+            .placed(6.0)
+            .iter()
+            .find(|p| p.node.action == Some(Action::ShelfFile(0)))
+            .map(|p| p.node.frame)
+            .expect("ubin file");
+        let (x, y) = (tile.center_x(), tile.center_y());
+        app.on_down(Button::Left, x, y, 6.0);
+        let effects = app.on_move(x + 20.0, y + 10.0, 6.05);
+        assert_eq!(
+            effects,
+            vec![Effect::DragOut(vec![PathBuf::from("C:\\tmp\\a.pdf")])]
+        );
+        app.clear_shelf(7.0);
+        assert_eq!(app.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn timer_wheel_and_persistence() {
+        let mut app = App::new(Motion::default());
+        app.start_timer(300.0, 0.0);
+        assert!(app.take_state_changed());
+        assert_eq!(
+            app.on_wheel(240, 10.0),
+            Vec::new(),
+            "roda di atas timer bukan volume"
+        );
+        let saved = app.saved_state(10.0);
+        let (d, r, running) = saved.timer.unwrap();
+        assert!((r - 410.0).abs() < 1e-6 && running && d == 420.0, "{saved:?}");
+        app.start_stopwatch(10.0);
+        let saved = app.saved_state(20.0);
+
+        // Island ditutup 100 dtk lalu dibuka lagi.
+        let mut back = App::new(Motion::default());
+        back.restore(saved, 100.0, 0.0);
+        let (t, _) = back.timer.unwrap();
+        assert!((t.remaining(0.0) - 300.0).abs() < 1e-6);
+        assert!((back.stopwatch.unwrap().0.elapsed(0.0) - 110.0).abs() < 1e-6);
+        assert_eq!(back.last_timer, 420.0);
+
+        // Timer yang lama habis dibuang; yang baru habis langsung berdering.
+        let mut late = App::new(Motion::default());
+        late.restore(
+            SavedState {
+                timer: Some((60.0, 5.0, true)),
+                ..saved
+            },
+            3600.0,
+            0.0,
+        );
+        assert!(late.timer.is_none());
+        let mut ring = App::new(Motion::default());
+        ring.restore(
+            SavedState {
+                timer: Some((60.0, 5.0, true)),
+                stopwatch: None,
+                ..saved
+            },
+            10.0,
+            0.0,
+        );
+        let effects = ring.tick(0.01);
+        assert!(effects.contains(&Effect::Sound(Sound::TimerDone)));
+    }
+}
+
+#[cfg(test)]
+mod phase6_tests {
+    use super::*;
+    use island_config::ClickAction;
+    use island_core::i18n::{self, Lang};
+    use island_providers::notifications::NotificationEvent;
+
+    fn playing() -> MediaSnapshot {
+        MediaSnapshot {
+            status: PlaybackStatus::Playing,
+            ..tests::media(PlaybackStatus::Playing)
+        }
+    }
+
+    fn with(f: impl FnOnce(&mut Config)) -> App {
+        let mut app = App::new(Motion::default());
+        let mut c = Config::default();
+        f(&mut c);
+        app.apply_config(c, 0.0);
+        app
+    }
+
+    fn notif(app_name: &str) -> NotificationEvent {
+        NotificationEvent {
+            id: 1,
+            app_id: app_name.into(),
+            app_name: app_name.into(),
+            title: "Rahasia".into(),
+            body: "Isi pesan".into(),
+            icon: None,
+            is_call: false,
+        }
+    }
+
+    #[test]
+    fn hud_toggles_filter_alerts() {
+        let mut app = with(|c| c.hud.volume = false);
+        app.on_system(
+            SystemEvent::Volume {
+                level: 0.5,
+                muted: false,
+            },
+            1.0,
+        );
+        assert!(app.alert.is_none());
+        app.on_system(SystemEvent::Mic { muted: true }, 1.0);
+        assert!(app.alert.is_some(), "HUD lain tetap tampil");
+    }
+
+    #[test]
+    fn notification_filters_and_hidden_content() {
+        let mut app = with(|c| c.notifications.muted_apps = vec!["Teams".into()]);
+        app.on_notification(notif("teams"), 1.0);
+        assert!(app.alert.is_none(), "app dibisukan");
+        let mut app = with(|c| {
+            c.notifications.show_content = false;
+            c.notifications.duration = 9.0;
+        });
+        app.on_notification(notif("WhatsApp"), 1.0);
+        let a = app.alert.as_ref().unwrap();
+        match &a.kind {
+            AlertKind::Notification { title, body, .. } => {
+                assert_eq!(title, i18n::s().new_notification);
+                assert!(body.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!((a.until - a.since - 9.0).abs() < 1e-9, "durasi dari config");
+        // Panggilan dimatikan → diperlakukan sebagai notifikasi biasa.
+        let mut app = with(|c| c.notifications.calls = false);
+        let mut call = notif("WhatsApp");
+        call.is_call = true;
+        app.on_notification(call, 1.0);
+        assert!(matches!(
+            app.alert.as_ref().unwrap().kind,
+            AlertKind::Notification { call: false, .. }
+        ));
+    }
+
+    #[test]
+    fn open_app_click_mode() {
+        let mut app = with(|c| c.island.click = ClickAction::OpenApp);
+        app.on_media(Some(playing()), 0.0);
+        app.update_scene(0.0, 0.0);
+        app.update_scene(1.0, 0.0);
+        let (x, y) = app.pill_center();
+        // Klik di tengah (di antara art & bar): bukan tombol → buka app.
+        app.on_down(Button::Left, x, y, 1.0);
+        let effects = app.on_up(Button::Left, x, y, 1.05, 0.0);
+        assert!(
+            effects.iter().any(|e| matches!(e, Effect::OpenSource(_))),
+            "{effects:?}"
+        );
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+        // Tahan tetap membuka island.
+        app.on_down(Button::Left, x, y, 2.0);
+        app.tick(2.0 + LONG_PRESS + 0.01);
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Media));
+    }
+
+    #[test]
+    fn scroll_swipe_visualizer_and_fullscreen_settings() {
+        let mut app = with(|c| {
+            c.island.scroll_volume = false;
+            c.island.swipe_to_hide = false;
+            c.media.visualizer = false;
+            c.island.hide_in_fullscreen = false;
+        });
+        app.on_media(Some(playing()), 0.0);
+        assert!(app.on_wheel(120, 0.5).is_empty());
+        assert!(!app.bars_live() && !app.audio_wanted());
+        app.update_scene(1.0, 0.0);
+        assert!(app.placed(2.0).iter().all(|p| p.node.key != Key::of("bars")));
+        let (x, y) = app.pill_center();
+        app.on_down(Button::Left, x, y, 3.0);
+        assert!(
+            app.on_move(x + 60.0, y, 3.05)
+                .iter()
+                .all(|e| *e != Effect::Capture(true)),
+            "tidak bisa diseret"
+        );
+        app.on_up(Button::Left, x + 60.0, y, 3.1, 0.0);
+        app.set_fullscreen(true, 4.0);
+        assert_ne!(
+            app.presentation(),
+            Presentation::Hidden,
+            "fullscreen tidak menyembunyikan"
+        );
+        // Config diubah lagi → fullscreen yang tersimpan langsung berlaku.
+        let c = Config::default();
+        app.apply_config(c, 5.0);
+        assert_eq!(app.presentation(), Presentation::Hidden);
+    }
+
+    #[test]
+    fn pause_menu_hides_island_and_menus_follow_language() {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(playing()), 0.0);
+        app.on_menu(MENU_PAUSE, 1.0, 0.0);
+        assert_eq!(app.presentation(), Presentation::Hidden);
+        app.show_alert(AlertKind::Unlocked, 1.5);
+        assert!(app.alert.is_none(), "dijeda → tanpa alert");
+        app.on_menu(MENU_PAUSE, 2.0, 0.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+
+        std::thread::spawn(|| {
+            i18n::set_lang(Lang::En);
+            let app = App::new(Motion::default());
+            let menu = app.tray_menu_items();
+            assert!(menu.iter().any(|m| m.text == "Start with Windows"));
+            let items = app.menu_items();
+            assert!(
+                items.iter().any(|m| m.text == "Timer 5 minutes\tCtrl+Alt+T"),
+                "{items:?}"
+            );
+            assert!(items.iter().any(|m| m.text == "Quit\tCtrl+Alt+Q"));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn menu_toggles_save_config_and_hotkeys_validate() {
+        let mut app = App::new(Motion::default());
+        let effects = app.on_menu(MENU_NOTIFICATIONS, 1.0, 0.0);
+        assert!(!app.config.notifications.enabled);
+        assert!(matches!(&effects[..], [Effect::SaveConfig(c)] if !c.notifications.enabled));
+        let effects = app.on_menu(MENU_AUTOSTART, 1.0, 0.0);
+        assert!(matches!(&effects[..], [Effect::SaveConfig(c)] if c.general.autostart));
+        assert_eq!(app.on_menu(MENU_SETTINGS, 1.0, 0.0), vec![Effect::OpenSettings]);
+
+        let app = with(|c| {
+            c.hotkeys.debug = String::new();
+            c.hotkeys.expand = "Ctrl+Foo".into();
+            c.hotkeys.timer = "Ctrl+Alt+S".into();
+        });
+        let (list, problems) = app.hotkeys();
+        assert_eq!(
+            list.len(),
+            2,
+            "quit + stopwatch (timer duplikat, expand tidak valid, debug mati)"
+        );
+        assert_eq!(problems.len(), 2);
+        // Preset timer dari config → id menu.
+        let mut app = with(|c| c.timer.presets = vec![2, 45]);
+        app.on_menu(MENU_TIMER_PRESET + 1, 1.0, 0.0);
+        assert_eq!(app.saved_state(1.0).timer.map(|t| t.0), Some(45.0 * 60.0));
+    }
+}

@@ -1,0 +1,566 @@
+//! Konfigurasi island: `%APPDATA%\DynamicIsland\config.toml`.
+//!
+//! - Semua bagian & kolom punya default (`#[serde(default)]`), jadi file boleh berisi sebagian
+//!   saja; kolom yang tidak dikenal diabaikan.
+//! - File baru ditulis dari [`TEMPLATE`] (berkomentar). Saat Settings menyimpan, nilai diganti di
+//!   dokumen yang ada sehingga komentar & urutan buatan pengguna tetap utuh ([`save_into`]).
+//! - Nilai di luar batas dirapikan oleh [`Config::sanitized`].
+
+mod hotkey;
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+
+pub use hotkey::{HotkeySpec, ParseHotkeyError};
+
+/// Isi file baru: semua nilai default + penjelasan.
+pub const TEMPLATE: &str = include_str!("template.toml");
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub general: General,
+    pub island: Island,
+    pub media: Media,
+    pub hud: Hud,
+    pub notifications: Notifications,
+    pub privacy: Privacy,
+    pub focus: Focus,
+    pub shelf: Shelf,
+    pub timer: Timer,
+    pub hotkeys: Hotkeys,
+    pub accessibility: Accessibility,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    /// Ikuti bahasa tampilan Windows (Indonesia → id, selain itu en).
+    #[default]
+    Auto,
+    Id,
+    En,
+}
+
+/// Pilihan tiga keadaan untuk fitur yang juga punya pengaturan Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Toggle {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+impl Language {
+    /// Bahasa untuk `auto`: Indonesia bila bahasa tampilan Windows Indonesia (`ui_lang` = LANGID)
+    /// atau region Windows Indonesia (`geo` = "ID"), selain itu Inggris.
+    pub fn resolve(self, ui_lang: u16, geo: &str) -> Language {
+        match self {
+            Language::Auto if ui_lang & 0x3FF == 0x21 || geo.eq_ignore_ascii_case("ID") => Language::Id,
+            Language::Auto => Language::En,
+            other => other,
+        }
+    }
+}
+
+impl Toggle {
+    pub fn resolve(self, system: bool) -> bool {
+        match self {
+            Toggle::System => system,
+            Toggle::On => true,
+            Toggle::Off => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickAction {
+    /// Klik = expand/collapse (default desktop).
+    #[default]
+    Expand,
+    /// Persis iPhone: klik = buka app sumber, tahan = expand.
+    OpenApp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct General {
+    pub language: Language,
+    /// Jalankan island saat masuk Windows (`HKCU\...\Run`).
+    pub autostart: bool,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            language: Language::Auto,
+            autostart: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Island {
+    pub click: ClickAction,
+    pub hide_in_fullscreen: bool,
+    /// Detik sebelum island menutup sendiri setelah kursor keluar.
+    pub auto_collapse: f64,
+    pub scroll_volume: bool,
+    pub swipe_to_hide: bool,
+}
+
+impl Default for Island {
+    fn default() -> Self {
+        Self {
+            click: ClickAction::Expand,
+            hide_in_fullscreen: true,
+            auto_collapse: 1.6,
+            scroll_volume: true,
+            swipe_to_hide: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Media {
+    pub enabled: bool,
+    pub visualizer: bool,
+    /// Detik media yang dijeda tetap tampil.
+    pub linger: f64,
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            visualizer: true,
+            linger: 60.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hud {
+    pub volume: bool,
+    pub brightness: bool,
+    pub microphone: bool,
+    pub audio_device: bool,
+    pub power: bool,
+    pub low_battery: bool,
+    pub energy_saver: bool,
+    pub network: bool,
+    pub unlock: bool,
+    pub key_lock: bool,
+}
+
+impl Default for Hud {
+    fn default() -> Self {
+        Self {
+            volume: true,
+            brightness: true,
+            microphone: true,
+            audio_device: true,
+            power: true,
+            low_battery: true,
+            energy_saver: true,
+            network: true,
+            unlock: true,
+            key_lock: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    pub enabled: bool,
+    /// Banner panggilan masuk (ikut `enabled`).
+    pub calls: bool,
+    /// `false`: banner hanya menampilkan nama app (aman saat berbagi layar).
+    pub show_content: bool,
+    /// Detik banner tampil.
+    pub duration: f64,
+    /// Nama app (seperti tampil di banner) yang tidak dibuat banner.
+    pub muted_apps: Vec<String>,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            calls: true,
+            show_content: true,
+            duration: 5.0,
+            muted_apps: Vec::new(),
+        }
+    }
+}
+
+impl Notifications {
+    pub fn is_muted(&self, app: &str) -> bool {
+        self.muted_apps
+            .iter()
+            .any(|m| m.trim().eq_ignore_ascii_case(app.trim()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Privacy {
+    /// Titik hijau/oranye/merah di dalam pil.
+    pub indicator: bool,
+    /// Alert singkat saat kamera/mikrofon/perekaman mulai dipakai.
+    pub alert: bool,
+}
+
+impl Default for Privacy {
+    fn default() -> Self {
+        Self {
+            indicator: true,
+            alert: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Focus {
+    pub alert: bool,
+    /// Selama Focus, banner dibisukan kecuali panggilan.
+    pub silence_notifications: bool,
+}
+
+impl Default for Focus {
+    fn default() -> Self {
+        Self {
+            alert: true,
+            silence_notifications: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shelf {
+    pub enabled: bool,
+}
+
+impl Default for Shelf {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Timer {
+    pub sound: bool,
+    /// Pilihan menit di menu klik kanan.
+    pub presets: Vec<u32>,
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        Self {
+            sound: true,
+            presets: vec![1, 5, 10, 25],
+        }
+    }
+}
+
+/// Kombinasi tombol, mis. `"Ctrl+Alt+Q"`, `"Win+Shift+I"`; kosong = tidak dipakai.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub quit: String,
+    pub stopwatch: String,
+    pub timer: String,
+    pub expand: String,
+    pub debug: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            quit: "Ctrl+Alt+Q".into(),
+            stopwatch: "Ctrl+Alt+S".into(),
+            timer: "Ctrl+Alt+T".into(),
+            expand: "Ctrl+Alt+I".into(),
+            debug: "Ctrl+Alt+F".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Accessibility {
+    /// Animasi dikurangi (ikut "Animation effects" Windows bila `system`).
+    pub reduce_motion: Toggle,
+    /// Garis tepi & teks lebih kontras (ikut "Contrast themes" Windows bila `system`).
+    pub high_contrast: Toggle,
+    /// Ikut "Text size" Windows (Aksesibilitas → Ukuran teks).
+    pub follow_text_size: bool,
+    /// Pengali ukuran teks tambahan (0.85–1.3).
+    pub text_scale: f32,
+}
+
+impl Default for Accessibility {
+    fn default() -> Self {
+        Self {
+            reduce_motion: Toggle::System,
+            high_contrast: Toggle::System,
+            follow_text_size: true,
+            text_scale: 1.0,
+        }
+    }
+}
+
+/// Batas skala teks efektif: lebih dari ini tata letak pil yang tetap ukurannya mulai terpotong.
+pub const TEXT_SCALE_RANGE: (f32, f32) = (0.85, 1.3);
+
+impl Config {
+    /// Rapikan nilai di luar batas (file diedit tangan).
+    pub fn sanitized(mut self) -> Self {
+        let i = &mut self.island;
+        i.auto_collapse = finite_or(i.auto_collapse, 1.6).clamp(0.3, 30.0);
+        self.media.linger = finite_or(self.media.linger, 60.0).clamp(0.0, 3600.0);
+        self.notifications.duration = finite_or(self.notifications.duration, 5.0).clamp(1.0, 60.0);
+        let a = &mut self.accessibility;
+        a.text_scale = if a.text_scale.is_finite() {
+            a.text_scale
+        } else {
+            1.0
+        }
+        .clamp(TEXT_SCALE_RANGE.0, TEXT_SCALE_RANGE.1);
+        let presets = &mut self.timer.presets;
+        presets.retain(|m| (1..=24 * 60).contains(m));
+        presets.sort_unstable();
+        presets.dedup();
+        presets.truncate(8);
+        if presets.is_empty() {
+            *presets = Timer::default().presets;
+        }
+        self
+    }
+
+    /// Baca dari teks TOML.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        toml_edit::de::from_str::<Config>(text)
+            .map(Config::sanitized)
+            .map_err(|e| e.to_string().trim().to_string())
+    }
+}
+
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v } else { fallback }
+}
+
+/// `%APPDATA%\DynamicIsland\config.toml`, atau path di variabel lingkungan
+/// `DYNAMIC_ISLAND_CONFIG` (pengujian / beberapa profil).
+pub fn default_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("DYNAMIC_ISLAND_CONFIG").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let base = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(base).join("DynamicIsland").join("config.toml"))
+}
+
+/// Hasil memuat config dari disk.
+#[derive(Debug)]
+pub struct Loaded {
+    pub config: Config,
+    /// Pesan kesalahan bila file ada tetapi tidak bisa dibaca (dipakai default).
+    pub error: Option<String>,
+    /// File baru saja dibuat dari template.
+    pub created: bool,
+}
+
+/// Muat config; bila file belum ada, tulis template lalu pakai default.
+pub fn load_or_create(path: &Path) -> Loaded {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match Config::parse(&text) {
+            Ok(config) => Loaded {
+                config,
+                error: None,
+                created: false,
+            },
+            Err(e) => Loaded {
+                config: Config::default(),
+                error: Some(e),
+                created: false,
+            },
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let created = write_atomic(path, TEMPLATE).is_ok();
+            Loaded {
+                config: Config::default(),
+                error: None,
+                created,
+            }
+        }
+        Err(e) => Loaded {
+            config: Config::default(),
+            error: Some(e.to_string()),
+            created: false,
+        },
+    }
+}
+
+/// Simpan `config` ke `path`, mempertahankan komentar & susunan file yang ada.
+pub fn save(path: &Path, config: &Config) -> std::io::Result<()> {
+    let existing = std::fs::read_to_string(path).unwrap_or_else(|_| TEMPLATE.to_string());
+    let text = save_into(&existing, config).map_err(std::io::Error::other)?;
+    write_atomic(path, &text)
+}
+
+/// Ganti nilai-nilai di dokumen TOML `existing` dengan isi `config`. Komentar, urutan, dan kolom
+/// yang tidak dikenal dipertahankan; bila `existing` rusak, mulai dari template.
+pub fn save_into(existing: &str, config: &Config) -> Result<String, String> {
+    let mut doc: DocumentMut = existing
+        .parse()
+        .or_else(|_| TEMPLATE.parse())
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let new = toml_edit::ser::to_document(config).map_err(|e| e.to_string())?;
+    merge(doc.as_table_mut(), new.as_table());
+    Ok(doc.to_string())
+}
+
+fn merge(dst: &mut Table, src: &dyn TableLike) {
+    for (key, value) in src.iter() {
+        // Serializer menghasilkan bagian sebagai inline table; jadikan tabel biasa.
+        let value = match value {
+            Item::Value(Value::InlineTable(t)) => Item::Table(t.clone().into_table()),
+            other => other.clone(),
+        };
+        match (dst.get_mut(key), &value) {
+            (Some(Item::Table(d)), Item::Table(s)) => merge(d, s),
+            (Some(Item::Value(d)), Item::Value(s)) => {
+                // Nilai baru, dekorasi (spasi & komentar sebaris) lama.
+                let decor = d.decor().clone();
+                *d = s.clone();
+                *d.decor_mut() = decor;
+            }
+            (Some(slot), _) => *slot = value,
+            (None, _) => {
+                dst.insert(key, value);
+            }
+        }
+    }
+}
+
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_is_the_default() {
+        assert_eq!(Config::parse(TEMPLATE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn template_mentions_every_key() {
+        let template: DocumentMut = TEMPLATE.parse().unwrap();
+        let full = toml_edit::ser::to_document(&Config::default()).unwrap();
+        for (section, item) in full.iter() {
+            let table = item.as_table_like().expect("bagian");
+            for (key, _) in table.iter() {
+                assert!(
+                    template.get(section).and_then(|s| s.get(key)).is_some(),
+                    "template tidak punya [{section}] {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn partial_file_and_unknown_keys() {
+        let c = Config::parse("[island]\nclick = \"open_app\"\nfoo = 1\n[bar]\nx = 2\n").unwrap();
+        assert_eq!(c.island.click, ClickAction::OpenApp);
+        assert!(c.island.hide_in_fullscreen);
+        assert_eq!(c.hud, Hud::default());
+        assert!(Config::parse("[island\n").is_err());
+        assert!(Config::parse("[island]\nclick = 5\n").is_err());
+    }
+
+    #[test]
+    fn sanitize_clamps() {
+        let c = Config::parse(
+            "[accessibility]\ntext_scale = 9.0\n[island]\nauto_collapse = -1.0\n[timer]\npresets = [0, 5, 5, 3]\n",
+        )
+        .unwrap();
+        assert_eq!(c.accessibility.text_scale, TEXT_SCALE_RANGE.1);
+        assert_eq!(c.island.auto_collapse, 0.3);
+        assert_eq!(c.timer.presets, vec![3, 5]);
+    }
+
+    #[test]
+    fn save_keeps_comments_and_unknown_keys() {
+        let existing = "# catatan saya\n[island]\n# klik\nclick = \"expand\" # sebaris\nlain = true\n";
+        let mut c = Config::default();
+        c.island.click = ClickAction::OpenApp;
+        c.notifications.muted_apps = vec!["Teams".into()];
+        let out = save_into(existing, &c).unwrap();
+        assert!(out.contains("# catatan saya"));
+        assert!(out.contains("# klik"));
+        assert!(out.contains("click = \"open_app\" # sebaris"), "{out}");
+        assert!(out.contains("lain = true"));
+        let back = Config::parse(&out).unwrap();
+        assert_eq!(back, c);
+        // Dari template: komentar template tetap ada.
+        let out = save_into(TEMPLATE, &c).unwrap();
+        assert_eq!(Config::parse(&out).unwrap(), c);
+        assert!(out.lines().filter(|l| l.trim_start().starts_with('#')).count() > 10);
+    }
+
+    #[test]
+    fn auto_language() {
+        assert_eq!(Language::Auto.resolve(0x0421, "US"), Language::Id);
+        assert_eq!(Language::Auto.resolve(0x0409, "ID"), Language::Id);
+        assert_eq!(Language::Auto.resolve(0x0409, "US"), Language::En);
+        assert_eq!(Language::En.resolve(0x0421, "ID"), Language::En);
+    }
+
+    #[test]
+    fn muted_apps_match_case_insensitive() {
+        let n = Notifications {
+            muted_apps: vec![" whatsapp ".into()],
+            ..Default::default()
+        };
+        assert!(n.is_muted("WhatsApp"));
+        assert!(!n.is_muted("Teams"));
+    }
+
+    #[test]
+    fn load_creates_file_from_template() {
+        let dir = std::env::temp_dir().join(format!("island-config-test-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        let loaded = load_or_create(&path);
+        assert!(loaded.created && loaded.error.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), TEMPLATE);
+        let mut c = loaded.config;
+        c.general.language = Language::En;
+        save(&path, &c).unwrap();
+        assert_eq!(load_or_create(&path).config, c);
+        std::fs::write(&path, "rusak = [").unwrap();
+        let broken = load_or_create(&path);
+        assert!(broken.error.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

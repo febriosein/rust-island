@@ -1,0 +1,9 @@
+[package]
+name = "island-core"
+description = "Model aktivitas, penjadwal, tata letak tampilan dan scene island (Rust murni)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+island-anim.workspace = true

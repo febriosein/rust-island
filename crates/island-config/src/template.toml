@@ -1,0 +1,94 @@
+# Konfigurasi Dynamic Island untuk Windows.
+# Perubahan langsung berlaku saat file disimpan (tidak perlu restart).
+# Cara termudah mengubahnya: klik kanan ikon island di tray → Settings.
+# Hapus file ini untuk kembali ke pengaturan bawaan.
+
+[general]
+# Bahasa: "auto" (ikut Windows), "id", atau "en".
+language = "auto"
+# Jalankan island saat masuk Windows.
+autostart = false
+
+[island]
+# Klik pil: "expand" (buka/tutup island) atau "open_app" (seperti iPhone: buka app, tahan = buka island).
+click = "expand"
+# Sembunyikan island saat ada game / video layar penuh.
+hide_in_fullscreen = true
+# Detik sebelum island menutup sendiri setelah kursor keluar.
+auto_collapse = 1.6
+# Scroll di atas island mengubah volume.
+scroll_volume = true
+# Seret pil ke kiri/kanan untuk menyembunyikan aktivitas sementara.
+swipe_to_hide = true
+
+[media]
+# Tampilkan lagu / video yang sedang diputar.
+enabled = true
+# Bar visualizer yang bergerak mengikuti musik.
+visualizer = true
+# Detik media yang dijeda tetap tampil.
+linger = 60.0
+
+[hud]
+# Alert singkat saat pengaturan sistem berubah.
+volume = true
+brightness = true
+microphone = true
+audio_device = true
+power = true
+low_battery = true
+energy_saver = true
+network = true
+unlock = true
+key_lock = true
+
+[notifications]
+# Banner untuk notifikasi Windows baru.
+enabled = true
+# Banner panggilan masuk (Teams, WhatsApp, Discord, ...).
+calls = true
+# false: banner hanya menampilkan nama app (aman saat berbagi layar).
+show_content = true
+# Detik banner tampil.
+duration = 5.0
+# App yang tidak dibuat banner, mis. ["Outlook", "Teams"].
+muted_apps = []
+
+[privacy]
+# Titik hijau (kamera), oranye (mikrofon), merah (layar direkam) di dalam pil.
+indicator = true
+# Alert singkat saat kamera / mikrofon / perekaman mulai dipakai.
+alert = true
+
+[focus]
+# Alert saat sesi Focus Windows dimulai / selesai.
+alert = true
+# Selama Focus, banner notifikasi dibisukan (kecuali panggilan).
+silence_notifications = true
+
+[shelf]
+# Seret file ke island untuk menyimpannya sementara.
+enabled = true
+
+[timer]
+# Bunyikan alarm saat timer selesai.
+sound = true
+# Pilihan menit di menu klik kanan.
+presets = [1, 5, 10, 25]
+
+[hotkeys]
+# Contoh: "Ctrl+Alt+Q", "Win+Shift+I", "Ctrl+F12". Kosongkan ("") untuk mematikan.
+quit = "Ctrl+Alt+Q"
+stopwatch = "Ctrl+Alt+S"
+timer = "Ctrl+Alt+T"
+expand = "Ctrl+Alt+I"
+debug = "Ctrl+Alt+F"
+
+[accessibility]
+# "system" (ikut Windows), "on", atau "off".
+reduce_motion = "system"
+high_contrast = "system"
+# Ikut ukuran teks Windows (Aksesibilitas → Ukuran teks).
+follow_text_size = true
+# Pengali ukuran teks tambahan, 0.85 – 1.3.
+text_scale = 1.0
