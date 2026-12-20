@@ -8,6 +8,9 @@
 language = "auto"
 # Jalankan island saat masuk Windows.
 autostart = false
+# Beri tahu bila ada versi baru di GitHub (dicek paling sering sekali sehari, tanpa data pribadi).
+# Hanya pemberitahuan: tidak ada yang diunduh atau dipasang otomatis.
+check_updates = true
 
 [island]
 # Klik pil: "expand" (buka/tutup island) atau "open_app" (seperti iPhone: buka app, tahan = buka island).

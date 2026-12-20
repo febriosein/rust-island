@@ -115,6 +115,10 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
 - [ ] **H6** Tulis isi rusak di config.toml, simpan → alert "Config tidak valid"; island tetap
       berjalan; perbaiki → normal lagi.
 - [ ] **H7** Tentang → Kembalikan ke bawaan → semua pengaturan kembali.
+- [ ] **H8** Pembaruan: ±2 menit setelah island berjalan ada `%LOCALAPPDATA%\DynamicIsland\update-check.txt`;
+      keluar lalu jalankan lagi → isinya tidak berubah (paling sering sekali sehari). Bila release
+      Latest di GitHub lebih baru daripada versi yang diuji → alert "Versi baru X tersedia"; klik →
+      halaman release terbuka di browser. Pengaturan → Umum → Pembaruan dimatikan → tidak ada cek.
 
 ## I. Tray & autostart — wajib
 

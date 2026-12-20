@@ -241,6 +241,22 @@ impl SettingsApp {
             },
         );
 
+        heading(ui, if en { "Updates" } else { "Pembaruan" });
+        check(
+            ui,
+            &mut c.general.check_updates,
+            if en {
+                "Tell me when a new version is available"
+            } else {
+                "Beri tahu bila ada versi baru"
+            },
+            if en {
+                "Asks GitHub once a day, without personal data. Nothing is downloaded automatically."
+            } else {
+                "Ditanyakan ke GitHub sekali sehari, tanpa data pribadi. Tidak ada unduhan otomatis."
+            },
+        );
+
         heading(ui, "Island");
         ui.label(if en { "Clicking the pill" } else { "Klik pada pil" });
         ui.radio_value(

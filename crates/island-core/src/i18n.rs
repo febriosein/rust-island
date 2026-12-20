@@ -276,6 +276,14 @@ pub fn hotkey_invalid(key: &str) -> String {
     }
 }
 
+/// Pemberitahuan versi baru, mis. "Versi baru 1.0.0 tersedia".
+pub fn update_available(version: &str) -> String {
+    match lang() {
+        Lang::Id => format!("Versi baru {version} tersedia"),
+        Lang::En => format!("Version {version} available"),
+    }
+}
+
 pub fn clear_shelf(n: usize) -> String {
     match lang() {
         Lang::Id => format!("Kosongkan shelf ({})", files(n)),
@@ -296,10 +304,12 @@ mod tests {
             assert_eq!(files(1), "1 file");
             assert_eq!(files(3), "3 files");
             assert_eq!(more(2), "+2 more");
+            assert_eq!(update_available("1.0.0"), "Version 1.0.0 available");
         })
         .join()
         .unwrap();
         assert_eq!(lang(), Lang::Id, "thread lain tidak terpengaruh");
         assert_eq!(files(3), "3 file");
+        assert_eq!(update_available("1.0.0"), "Versi baru 1.0.0 tersedia");
     }
 }

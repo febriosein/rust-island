@@ -16,6 +16,7 @@ pub mod motion;
 pub mod scene;
 pub mod scheduler;
 pub mod shape;
+pub mod update;
 pub mod view;
 
 pub use activity::{ActivityEntry, ActivityKind, Countdown, Priority, Stopwatch};

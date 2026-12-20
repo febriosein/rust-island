@@ -133,6 +133,8 @@ pub enum Effect {
     OpenFile(PathBuf),
     /// Buka URI Windows (halaman Pengaturan).
     OpenUri(&'static str),
+    /// Buka alamat yang dibentuk saat berjalan (halaman release GitHub) di browser bawaan.
+    OpenUrl(String),
     /// Seret file shelf keluar island (drag-and-drop OLE).
     DragOut(Vec<PathBuf>),
     /// Panel bagikan Windows (Nearby Share, email, dll.).
@@ -222,6 +224,8 @@ pub struct App {
     ipc_events: Vec<IpcEvent>,
     alert_images: Vec<Artwork>,
     state_changed: bool,
+    /// Pemberitahuan versi baru yang menunggu island senggang (`AlertKind::Update`).
+    pending_update: Option<AlertKind>,
 }
 
 /// Aktivitas dari API eksternal.
@@ -322,6 +326,7 @@ impl App {
             ipc_events: Vec::new(),
             alert_images: Vec::new(),
             state_changed: false,
+            pending_update: None,
         }
     }
 
@@ -774,6 +779,25 @@ impl App {
         self.dirty = true;
     }
 
+    /// Versi baru ditemukan thread pengecek. Ditampilkan saat island senggang (lihat `tick`) agar
+    /// tidak menyela alert lain, island yang terbuka, atau app layar penuh; satu yang terbaru saja.
+    pub fn on_update(&mut self, version: String, url: String, now: f64) {
+        let kind = AlertKind::Update { version, url };
+        if self.alert_allowed(&kind) {
+            self.pending_update = Some(kind);
+            self.show_pending_update(now);
+        }
+    }
+
+    fn show_pending_update(&mut self, now: f64) {
+        if self.alert.is_none()
+            && !self.alert_blocked()
+            && let Some(kind) = self.pending_update.take()
+        {
+            self.show_alert(kind, now);
+        }
+    }
+
     pub fn on_system(&mut self, event: SystemEvent, now: f64) {
         let kind = match event {
             SystemEvent::Volume { level, muted } => AlertKind::Volume { level, muted },
@@ -1076,6 +1100,16 @@ impl App {
                 self.remove_external(0, "disabled", now);
             }
         }
+        if !self.config.general.check_updates {
+            self.pending_update = None;
+            if self
+                .alert
+                .as_ref()
+                .is_some_and(|a| matches!(a.kind, AlertKind::Update { .. }))
+            {
+                self.alert = None;
+            }
+        }
         self.set_fullscreen(self.fullscreen_raw, now);
         self.recompute(now);
         // Bahasa / tampilan bisa berubah: bangun ulang semua konten.
@@ -1100,6 +1134,7 @@ impl App {
             AlertKind::Privacy { .. } => self.config.privacy.alert,
             AlertKind::Focus { .. } => self.config.focus.alert,
             AlertKind::Notice { .. } => true,
+            AlertKind::Update { .. } => self.config.general.check_updates,
             AlertKind::Custom { .. } => self.config.api.enabled,
             AlertKind::Airplane { .. } => h.airplane,
             AlertKind::Radio { .. } => h.radios,
@@ -1112,6 +1147,17 @@ impl App {
     /// Klik pada pil (bukan tombol). Mode "open_app" (seperti iPhone): klik membuka app media,
     /// tahan untuk expand; aktivitas lain tetap expand.
     fn click_pill(&mut self, in_bubble: bool, now: f64, effects: &mut Vec<Effect>) {
+        // Pemberitahuan versi baru: klik di mana saja pada pil membuka halaman release.
+        if let Some(Alert {
+            kind: AlertKind::Update { url, .. },
+            ..
+        }) = &self.alert
+        {
+            effects.push(Effect::OpenUrl(url.clone()));
+            self.alert = None;
+            self.recompute(now);
+            return;
+        }
         let collapsed = !matches!(
             self.presentation,
             Presentation::Expanded(_) | Presentation::Alert(_)
@@ -1886,10 +1932,10 @@ impl App {
                 self.dirty = true;
             }
         }
-        // Kursor di atas banner notifikasi → banner bertahan.
+        // Kursor di atas banner notifikasi / pemberitahuan versi baru → tetap tampil.
         if self.hovering
             && let Some(a) = &mut self.alert
-            && matches!(a.kind, AlertKind::Notification { .. })
+            && matches!(a.kind, AlertKind::Notification { .. } | AlertKind::Update { .. })
         {
             a.until = a.until.max(now + BANNER_HOLD);
         }
@@ -1903,6 +1949,7 @@ impl App {
             }
         }
         self.next_notification(now);
+        self.show_pending_update(now);
         self.retain_notification_icons();
         self.recompute(now);
         effects
@@ -3339,5 +3386,113 @@ mod quick_tests {
         assert_eq!(alert_kind(&app), None);
         app.on_power(status(100), 20.0);
         assert_eq!(alert_kind(&app), Some(AlertKind::BatteryFull));
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    const URL: &str = "https://github.com/febriosein/rust-island/releases/tag/v1.0.0";
+
+    fn update_shown(app: &App) -> bool {
+        app.alert
+            .as_ref()
+            .is_some_and(|a| matches!(a.kind, AlertKind::Update { .. }))
+    }
+
+    fn click_pill(app: &mut App, now: f64) -> Vec<Effect> {
+        app.update_scene(now, 0.0);
+        let (x, y) = app.pill_center();
+        app.on_down(Button::Left, x, y, now);
+        app.on_up(Button::Left, x, y, now + 0.05, 0.0)
+    }
+
+    #[test]
+    fn click_opens_release_page() {
+        let mut app = App::new(Motion::default());
+        app.on_update("1.0.0".into(), URL.into(), 0.0);
+        assert_eq!(
+            app.alert.as_ref().map(|a| a.kind.clone()),
+            Some(AlertKind::Update {
+                version: "1.0.0".into(),
+                url: URL.into(),
+            })
+        );
+        assert_eq!(
+            app.presentation(),
+            Presentation::Alert(island_core::AlertSize::Large)
+        );
+        app.update_scene(1.0, 0.0);
+        let effects = click_pill(&mut app, 1.5);
+        assert!(effects.contains(&Effect::OpenUrl(URL.into())), "{effects:?}");
+        assert!(app.alert.is_none(), "alert tertutup setelah diklik");
+        // Tidak muncul lagi dengan sendirinya.
+        app.tick(2.0);
+        assert!(app.alert.is_none());
+    }
+
+    #[test]
+    fn hover_keeps_it_then_it_times_out() {
+        let mut app = App::new(Motion::default());
+        app.on_update("1.0.0".into(), URL.into(), 0.0);
+        let (x, y) = app.pill_center();
+        app.on_move(x, y, 0.5);
+        app.tick(10.0);
+        assert!(update_shown(&app), "kursor di atasnya → tetap tampil");
+        app.on_leave(10.0);
+        app.tick(10.0 + BANNER_HOLD + 0.1);
+        assert!(!update_shown(&app));
+    }
+
+    #[test]
+    fn waits_until_the_island_is_free() {
+        let mut app = App::new(Motion::default());
+        // Alert lain sedang tampil: tidak disela.
+        app.show_alert(AlertKind::Unlocked, 0.0);
+        app.on_update("1.0.0".into(), URL.into(), 0.1);
+        assert_eq!(
+            app.alert.as_ref().map(|a| a.kind.clone()),
+            Some(AlertKind::Unlocked)
+        );
+        app.tick(2.5);
+        assert!(update_shown(&app), "muncul setelah alert lain selesai");
+
+        // App layar penuh: menunggu sampai selesai.
+        let mut app = App::new(Motion::default());
+        app.set_fullscreen(true, 0.0);
+        app.on_update("1.0.0".into(), URL.into(), 0.0);
+        app.tick(1.0);
+        assert!(!update_shown(&app));
+        app.set_fullscreen(false, 30.0);
+        app.tick(30.0);
+        assert!(update_shown(&app));
+    }
+
+    #[test]
+    fn switched_off_in_config() {
+        let mut app = App::new(Motion::default());
+        let mut c = Config::default();
+        c.general.check_updates = false;
+        app.apply_config(c.clone(), 0.0);
+        app.on_update("1.0.0".into(), URL.into(), 0.0);
+        app.tick(0.1);
+        assert!(app.alert.is_none() && app.pending_update.is_none());
+
+        // Dimatikan saat menunggu / sedang tampil → dibuang.
+        let mut app = App::new(Motion::default());
+        app.set_fullscreen(true, 0.0);
+        app.on_update("1.0.0".into(), URL.into(), 0.0);
+        assert!(app.pending_update.is_some());
+        app.apply_config(c.clone(), 1.0);
+        app.set_fullscreen(false, 2.0);
+        app.tick(2.0);
+        assert!(app.alert.is_none() && app.pending_update.is_none());
+
+        let mut app = App::new(Motion::default());
+        app.on_update("1.0.0".into(), URL.into(), 0.0);
+        assert!(update_shown(&app));
+        app.apply_config(c, 1.0);
+        assert!(app.alert.is_none());
     }
 }

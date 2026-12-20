@@ -93,6 +93,9 @@ pub struct General {
     pub language: Language,
     /// Jalankan island saat masuk Windows (`HKCU\...\Run`).
     pub autostart: bool,
+    /// Beri tahu bila ada versi baru di GitHub Releases (dicek paling sering sekali sehari; hanya
+    /// pemberitahuan, tanpa unduh / pasang otomatis).
+    pub check_updates: bool,
 }
 
 impl Default for General {
@@ -100,6 +103,7 @@ impl Default for General {
         Self {
             language: Language::Auto,
             autostart: false,
+            check_updates: true,
         }
     }
 }
@@ -555,6 +559,27 @@ mod tests {
         let out = save_into(TEMPLATE, &c).unwrap();
         assert_eq!(Config::parse(&out).unwrap(), c);
         assert!(out.lines().filter(|l| l.trim_start().starts_with('#')).count() > 10);
+    }
+
+    #[test]
+    fn check_updates_defaults_on_and_round_trips() {
+        assert!(Config::default().general.check_updates);
+        // File lama tanpa kolom ini: tetap aktif.
+        let old = Config::parse("[general]\nlanguage = \"id\"\nautostart = true\n").unwrap();
+        assert!(old.general.check_updates);
+        let off = Config::parse("[general]\ncheck_updates = false\n").unwrap();
+        assert!(!off.general.check_updates);
+        assert!(Config::parse("[general]\ncheck_updates = \"ya\"\n").is_err());
+        // Disimpan dari Settings: nilai berubah, komentar template tetap.
+        let mut c = Config::default();
+        c.general.check_updates = false;
+        let out = save_into(TEMPLATE, &c).unwrap();
+        assert!(out.contains("check_updates = false"), "{out}");
+        assert!(out.contains("# Beri tahu bila ada versi baru"));
+        assert_eq!(Config::parse(&out).unwrap(), c);
+        // File lama tanpa kolom: kolom ditambahkan saat disimpan.
+        let out = save_into("[general]\nautostart = true\n", &c).unwrap();
+        assert!(!Config::parse(&out).unwrap().general.check_updates, "{out}");
     }
 
     #[test]

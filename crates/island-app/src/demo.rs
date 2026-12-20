@@ -59,6 +59,7 @@ pub enum Hud {
     NightLight(bool),
     PowerMode(PowerMode),
     BatteryFull,
+    Update,
 }
 
 pub const SCRIPT: &[(f64, Step)] = &[
@@ -154,7 +155,9 @@ pub const SCRIPT: &[(f64, Step)] = &[
     (109.5, Step::Expand(ActivityKind::Hotspot)),
     (112.0, Step::Collapse),
     (113.5, Step::Hotspot(None)),
-    (115.5, Step::Quit),
+    // Pemberitahuan versi baru (tanpa jaringan: contoh tetap).
+    (115.5, Step::Hud(Hud::Update)),
+    (122.5, Step::Quit),
 ];
 
 fn artwork(track: u32) -> Artwork {
@@ -263,6 +266,10 @@ pub fn apply(
                 Hud::NightLight(on) => AlertKind::NightLight { on },
                 Hud::PowerMode(mode) => AlertKind::PowerMode { mode },
                 Hud::BatteryFull => AlertKind::BatteryFull,
+                Hud::Update => AlertKind::Update {
+                    version: "1.0.0".into(),
+                    url: island_core::update::release_page("v1.0.0"),
+                },
             };
             app.show_alert(kind, now);
         }

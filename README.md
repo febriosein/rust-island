@@ -122,7 +122,8 @@ perubahan langsung berlaku tanpa tombol Simpan.
 
 - **Umum**: bahasa (otomatis dari bahasa/region Windows, Indonesia, Inggris), mulai bersama
   Windows, mode klik (buka/tutup island, atau seperti iPhone: klik = buka app musik, tahan =
-  buka island), sembunyikan saat layar penuh, waktu auto-collapse, scroll volume, swipe.
+  buka island), sembunyikan saat layar penuh, waktu auto-collapse, scroll volume, swipe,
+  pemberitahuan versi baru.
 - **Media**, **HUD sistem** (15 sakelar), **Notifikasi** (panggilan, sembunyikan isi pesan,
   durasi banner, app yang dibisukan), **Privasi & Fokus**, **Shelf & Timer** (pilihan menit).
 - **Aksesibilitas**: kurangi gerakan, kontras tinggi (garis tepi putih), ukuran teks — masing-
@@ -131,6 +132,14 @@ perubahan langsung berlaku tanpa tombol Simpan.
 Semua pengaturan tersimpan di `%APPDATA%\DynamicIsland\config.toml` (berkomentar, bisa diedit
 tangan; island memuat ulang saat file disimpan, dan file rusak tidak menghentikan island). Log
 ada di `%LOCALAPPDATA%\DynamicIsland\island.log`.
+
+### Pemberitahuan versi baru
+
+Paling sering sekali sehari island menanyakan release terbaru ke GitHub. Bila ada versi yang lebih
+baru, island menampilkan "Versi baru X tersedia"; klik untuk membuka halaman release di browser.
+Island tidak mengunduh atau memasang apa pun sendiri: unduh Setup.exe atau ZIP dari halaman itu.
+Pemberitahuan menunggu island senggang (tidak menyela alert lain, island yang terbuka, atau app
+layar penuh). Matikan di Settings → Umum → Pembaruan (`general.check_updates = false`).
 
 ### API untuk app & skrip
 
@@ -216,19 +225,24 @@ Privasi:
 - Indikator kamera/mikrofon hanya membaca catatan pemakaian Windows di registry (siapa yang sedang
   memakai); island tidak pernah membuka kamera atau mikrofon.
 - File di shelf hanya dirujuk (tidak disalin) dan hilang saat island ditutup.
+- Pengecekan versi baru hanya mengirim `GET` tanpa autentikasi ke
+  `api.github.com/repos/febriosein/rust-island/releases/latest` dengan User-Agent generik
+  `DynamicIsland` (tanpa versi, cookie, atau kredensial Windows), paling sering sekali sehari.
+  Waktu cek terakhir disimpan di `%LOCALAPPDATA%\DynamicIsland\update-check.txt`. Mode `--demo`
+  dan `--fake-media` tidak pernah mengecek.
 
 ## Struktur
 
 ```text
 crates/island-anim       mesin spring analitik (Rust murni)
-crates/island-core       aktivitas, scheduler, bentuk, tampilan, scene, teks ID/EN (Rust murni)
+crates/island-core       aktivitas, scheduler, bentuk, tampilan, scene, teks ID/EN, versi semver (Rust murni)
 crates/island-config     skema config.toml, template, simpan tanpa merusak komentar, hotkey (Rust murni)
 crates/island-ipc        protokol API: tipe, validasi, batas (Rust murni)
 crates/island-providers  GSMTC (media), album art (WIC), level audio (WASAPI + FFT), HUD sistem,
                          notifikasi, privasi (ConsentStore), Focus, thumbnail file
 crates/island-app        jendela, renderer D3D11 + Direct2D, input, drag-and-drop & Bagikan,
                          penyimpanan status, config + hot reload, tray, autostart, server API,
-                         main loop
+                         cek versi baru (WinHTTP), main loop
 crates/island-settings   aplikasi Settings (egui), exe terpisah
 crates/island-sdk        klien Rust untuk API + CLI islandctl
 crates/island-setup      installer per pengguna + uninstaller (packaging\build-dist.ps1)

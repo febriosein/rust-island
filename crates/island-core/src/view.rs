@@ -1007,6 +1007,15 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
                 r.right() - pad,
             ),
         ],
+        AlertKind::Update { version, .. } => vec![
+            icon(Glyph::Bell, Color::BLUE),
+            label(
+                &|| Key::of(("alert-update", version)),
+                i18n::update_available(version),
+                Color::WHITE,
+                r.right() - pad,
+            ),
+        ],
         AlertKind::Airplane { on } => toggle(Glyph::Airplane, Color::ORANGE, i18n::s().airplane, *on),
         AlertKind::Radio { kind, on } => match kind {
             RadioKind::Bluetooth => toggle(Glyph::Bluetooth, Color::BLUE, i18n::s().bluetooth, *on),
@@ -2019,6 +2028,10 @@ mod alert_tests {
                 mode: PowerMode::Efficiency,
             },
             AlertKind::BatteryFull,
+            AlertKind::Update {
+                version: "10.20.30-beta.4".into(),
+                url: "https://github.com/febriosein/rust-island/releases/tag/v10.20.30-beta.4".into(),
+            },
         ]
     }
 

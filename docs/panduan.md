@@ -40,6 +40,19 @@ Rust & Visual Studio Build Tools, lihat README).
 Jangan menjalankan dua versi (installer, portable, MSIX, atau hasil build) bersamaan. Yang kedua
 hanya akan membuka Pengaturan milik yang pertama.
 
+## Memperbarui
+
+Bila ada versi baru, island memberi tahu dengan pesan **"Versi baru X tersedia"** (paling sering
+sekali sehari, saat island sedang tidak dipakai untuk hal lain). Klik pesan itu untuk membuka
+halaman release di browser. Island tidak mengunduh atau memasang apa pun sendiri:
+
+- **Installer**: unduh `DynamicIsland-<versi>-Setup.exe` dari halaman itu dan jalankan. Versi lama
+  diperbarui di tempat; pengaturan tetap.
+- **ZIP portable**: keluar dari island, ekstrak ZIP baru ke folder yang sama (timpa file lama),
+  lalu jalankan `island.exe` lagi.
+
+Tidak ingin diberi tahu? Matikan **Pengaturan → Umum → Pembaruan → Beri tahu bila ada versi baru**.
+
 ## Sehari-hari
 
 | Yang Anda lakukan | Yang terjadi |
@@ -52,6 +65,7 @@ hanya akan membuka Pengaturan milik yang pertama.
 | Klik tengah | Putar / jeda |
 | Klik kanan pil | Menu: stopwatch, timer, sembunyikan, shelf, banner, Pengaturan, Keluar |
 | Seret file ke island | Disimpan sementara di **shelf**; seret keluar lagi, buka, atau bagikan (Nearby Share) |
+| Klik "Versi baru X tersedia" | Buka halaman release di browser |
 | `Ctrl+Alt+S` / `Ctrl+Alt+T` | Stopwatch / timer (pintasan bisa diganti) |
 | `Ctrl+Alt+Q` | Keluar |
 
@@ -67,7 +81,8 @@ video layar penuh, island bersembunyi.
 Buka dengan klik ikon tray, menu klik kanan → **Pengaturan…**, atau menjalankan island lagi.
 Semua perubahan langsung berlaku. Hal yang sering diubah:
 
-- **Umum**: bahasa, mulai bersama Windows, perilaku klik, waktu menutup otomatis.
+- **Umum**: bahasa, mulai bersama Windows, pemberitahuan versi baru, perilaku klik, waktu
+  menutup otomatis.
 - **Notifikasi**: matikan banner, sembunyikan isi pesan (berguna saat berbagi layar), bisukan
   app tertentu.
 - **Hotkey**: ganti atau matikan pintasan.
@@ -79,7 +94,10 @@ kembali ke pengaturan bawaan.
 
 ## Privasi
 
-- Island tidak mengirim apa pun ke internet.
+- Satu-satunya hubungan ke internet adalah pengecekan versi baru: paling sering sekali sehari
+  island menanyakan nomor versi terbaru ke GitHub, tanpa akun, cookie, nama, atau versi island
+  (GitHub tetap melihat alamat IP, seperti saat membuka situs web biasa). Matikan di Pengaturan →
+  Umum → Pembaruan; selain itu island tidak mengirim apa pun ke internet.
 - Suara untuk visualizer hanya dibaca di memori sebagai 5 angka, tidak pernah direkam.
 - Isi notifikasi hanya ditampilkan, tidak disimpan atau dicatat.
 - Indikator kamera/mikrofon hanya membaca catatan pemakaian dari Windows; island tidak pernah

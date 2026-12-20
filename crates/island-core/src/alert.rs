@@ -104,6 +104,11 @@ pub enum AlertKind {
         text: String,
         warning: bool,
     },
+    /// Versi baru island tersedia (bergaya `Notice`); klik membuka halaman release `url`.
+    Update {
+        version: String,
+        url: String,
+    },
     /// Alert dari API (app/skrip lain): banner bila ada `text`.
     Custom {
         title: String,
@@ -156,6 +161,8 @@ impl AlertKind {
             AlertKind::Notification { call: true, .. } => 15.0,
             AlertKind::Notification { .. } => 5.0,
             AlertKind::Notice { .. } => 4.0,
+            // Bisa diklik: beri waktu sedikit lebih lama (kursor di atasnya juga menahannya).
+            AlertKind::Update { .. } => 6.0,
             _ => 2.6,
         }
     }

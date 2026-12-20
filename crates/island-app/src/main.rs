@@ -16,6 +16,7 @@ mod state;
 mod system;
 mod timing;
 mod tray;
+mod update;
 mod window;
 
 use std::sync::{OnceLock, mpsc};
@@ -403,6 +404,14 @@ fn main() -> Result<()> {
             wake_ui(wake);
         })
     });
+    // Pengecekan versi baru (sekali sehari, hanya pemberitahuan). Tidak di mode demo / dev.
+    let (update_tx, update_rx) = mpsc::channel::<update::Release>();
+    let updates = real.then(|| {
+        update::UpdateChecker::spawn(app.config.general.check_updates, move |release| {
+            let _ = update_tx.send(release);
+            wake_ui(wake);
+        })
+    });
     let (thumb_tx, thumb_rx) = mpsc::channel::<(u64, Artwork)>();
     let _ = THUMBNAILS.set((thumb_tx, wake));
     stage("provider");
@@ -537,6 +546,9 @@ fn main() -> Result<()> {
         while let Ok((id, art)) = thumb_rx.try_recv() {
             app.set_shelf_icon(id, art);
         }
+        while let Ok(release) = update_rx.try_recv() {
+            app.on_update(release.version, release.url, now);
+        }
         if let Some(rx) = &ipc_rx {
             while let Ok(cmd) = rx.try_recv() {
                 handle_ipc(cmd, &mut app, now);
@@ -554,6 +566,9 @@ fn main() -> Result<()> {
                         tray.as_mut(),
                         now,
                     );
+                    if let Some(u) = &updates {
+                        u.set_enabled(app.config.general.check_updates);
+                    }
                     if let Some(p) = problems.first() {
                         app.show_alert(
                             AlertKind::Notice {
@@ -615,6 +630,7 @@ fn main() -> Result<()> {
                 Effect::OpenSource(app_id) => apps::activate(&app_id),
                 Effect::OpenFile(path) => files::open(&path),
                 Effect::OpenUri(uri) => island_providers::apps::open_uri(uri),
+                Effect::OpenUrl(url) => island_providers::apps::open_uri(&url),
                 Effect::DragOut(paths) => {
                     if let Some(s) = &shelf
                         && let Err(e) = s.drag_out(&paths)
