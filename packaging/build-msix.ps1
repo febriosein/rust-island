@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Membangun paket MSIX Dynamic Island: target\msix\DynamicIsland-<versi>.msix.
+  Membangun paket MSIX Island untuk Windows: target\msix\DynamicIsland-<versi>.msix (sideload),
+  atau dist\store\IslandUntukWindows-<versi>.msix untuk Microsoft Store (-Store).
 
 .DESCRIPTION
   1. cargo build --release (island, island-settings, islandctl)
@@ -8,15 +9,20 @@
   3. makeappx pack (Windows SDK)
   4. opsional: tanda tangan dengan sertifikat .pfx (-Pfx). Paket tanpa tanda tangan tidak bisa
      di-install; lihat sign-msix.ps1 untuk sertifikat pengembangan.
-
+  -Store: identitas paket dari packaging\store-identity.json (Partner Center > Product identity),
+     tanpa tanda tangan; Microsoft Store yang menandatangani paket saat diterbitkan.
 .EXAMPLE
   powershell -File packaging\build-msix.ps1
   powershell -File packaging\build-msix.ps1 -Pfx packaging\dev-cert.pfx -Publisher "CN=dynamicrust-dev"
+  powershell -File packaging\build-msix.ps1 -Store
 #>
 param(
     [string]$Publisher = 'CN=dynamicrust-dev',
+    [string]$IdentityName = 'Dynamicrust.DynamicIsland',
+    [string]$PublisherDisplayName = 'dynamicrust',
     [string]$Pfx,
     [string]$PfxPassword = '',
+    [switch]$Store,
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -28,6 +34,21 @@ $kit = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory |
 if (-not $kit) { throw 'makeappx.exe tidak ditemukan; install Windows SDK.' }
 $makeappx = Join-Path $kit.FullName 'x64\makeappx.exe'
 $signtool = Join-Path $kit.FullName 'x64\signtool.exe'
+
+if ($Store) {
+    # Identitas dari Partner Center (Product identity). Parameter eksplisit menang atas file.
+    $id = Get-Content (Join-Path $PSScriptRoot 'store-identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $PSBoundParameters.ContainsKey('IdentityName')) { $IdentityName = $id.IdentityName }
+    if (-not $PSBoundParameters.ContainsKey('Publisher')) { $Publisher = $id.Publisher }
+    if (-not $PSBoundParameters.ContainsKey('PublisherDisplayName')) { $PublisherDisplayName = $id.PublisherDisplayName }
+    foreach ($v in $IdentityName, $Publisher, $PublisherDisplayName) {
+        if (-not $v -or $v -like 'ISI-*') {
+            throw 'Isi dulu packaging\store-identity.json dengan nilai Product identity dari Partner Center.'
+        }
+    }
+    if ($Publisher -notmatch '^CN=') { throw "Publisher harus berbentuk CN=..., bukan '$Publisher'" }
+    if ($Pfx) { throw 'Paket Store tidak ditandatangani sendiri (-Pfx tidak dipakai dengan -Store).' }
+}
 
 if (-not $NoBuild) {
     cargo build --release -p island-app -p island-settings -p island-sdk
@@ -47,7 +68,10 @@ foreach ($exe in 'island.exe', 'island-settings.exe', 'islandctl.exe') {
 # Lisensi font Inter (SIL OFL 1.1) wajib ikut didistribusikan bersama font yang di-embed.
 Copy-Item (Join-Path $root 'crates\island-app\assets\fonts\LICENSE-Inter.txt') $layout
 (Get-Content (Join-Path $PSScriptRoot 'AppxManifest.xml') -Raw) `
-    -replace '\{\{VERSION\}\}', $msixVersion -replace '\{\{PUBLISHER\}\}', [Security.SecurityElement]::Escape($Publisher) |
+    -replace '\{\{VERSION\}\}', $msixVersion `
+    -replace '\{\{IDENTITY_NAME\}\}', [Security.SecurityElement]::Escape($IdentityName) `
+    -replace '\{\{PUBLISHER_DISPLAY_NAME\}\}', [Security.SecurityElement]::Escape($PublisherDisplayName) `
+    -replace '\{\{PUBLISHER\}\}', [Security.SecurityElement]::Escape($Publisher) |
     Set-Content (Join-Path $layout 'AppxManifest.xml') -Encoding utf8
 
 # Ikon: ubin gelap membulat + pil putih + titik hijau (sama dengan ikon jendela Settings).
@@ -81,11 +105,20 @@ foreach ($n in 16, 24, 32, 48, 256) {
     New-Logo $n (Join-Path $assets "Square44x44Logo.targetsize-$n`_altform-unplated.png") $false
 }
 
-$msix = Join-Path $out "DynamicIsland-$version.msix"
+if ($Store) {
+    $storeOut = Join-Path $root 'dist\store'
+    New-Item -ItemType Directory -Force -Path $storeOut | Out-Null
+    $msix = Join-Path $storeOut "IslandUntukWindows-$version.msix"
+} else {
+    $msix = Join-Path $out "DynamicIsland-$version.msix"
+}
 & $makeappx pack /d $layout /p $msix /o | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'makeappx gagal' }
 
-if ($Pfx) {
+if ($Store) {
+    "Paket Microsoft Store (tanpa tanda tangan; Store yang menandatangani): $msix"
+    'Unggah file ini di Partner Center > Submission > Packages.'
+} elseif ($Pfx) {
     & $signtool sign /fd SHA256 /a /f $Pfx /p $PfxPassword $msix | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'signtool gagal (Publisher harus sama dengan subjek sertifikat)' }
     "Paket ditandatangani: $msix"

@@ -6,7 +6,10 @@ Dynamic Island di iPhone.
 
 ## Memasang
 
-**Installer** (disarankan): jalankan `DynamicIsland-<versi>-Setup.exe`.
+**Microsoft Store** (setelah tersedia di Store): cari **Island untuk Windows**. Tanpa peringatan
+keamanan, dan pembaruan dipasang otomatis oleh Store.
+
+**Installer**: jalankan `DynamicIsland-<versi>-Setup.exe`.
 
 1. Dipasang untuk pengguna ini saja, di `%LOCALAPPDATA%\Programs\Dynamic Island`. Tidak perlu hak
    administrator.

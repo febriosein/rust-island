@@ -16,8 +16,8 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow};
 use windows::core::{HSTRING, w};
 
-const TITLE_ID: &str = "Dynamic Island — Pengaturan";
-const TITLE_EN: &str = "Dynamic Island — Settings";
+const TITLE_ID: &str = "Island untuk Windows — Pengaturan";
+const TITLE_EN: &str = "Island untuk Windows — Settings";
 /// Simpan sebentar setelah perubahan terakhir (slider ditarik tidak menulis file tiap frame).
 const SAVE_DELAY: Duration = Duration::from_millis(300);
 /// Periksa perubahan file dari luar (diedit tangan / menu island).
@@ -242,20 +242,29 @@ impl SettingsApp {
         );
 
         heading(ui, if en { "Updates" } else { "Pembaruan" });
-        check(
-            ui,
-            &mut c.general.check_updates,
-            if en {
-                "Tell me when a new version is available"
+        if packaged() {
+            // Versi Microsoft Store diperbarui oleh Store; island tidak mengecek GitHub.
+            ui.label(if en {
+                "Updates are installed automatically by the Microsoft Store."
             } else {
-                "Beri tahu bila ada versi baru"
-            },
-            if en {
-                "Asks GitHub once a day, without personal data. Nothing is downloaded automatically."
-            } else {
-                "Ditanyakan ke GitHub sekali sehari, tanpa data pribadi. Tidak ada unduhan otomatis."
-            },
-        );
+                "Pembaruan dipasang otomatis oleh Microsoft Store."
+            });
+        } else {
+            check(
+                ui,
+                &mut c.general.check_updates,
+                if en {
+                    "Tell me when a new version is available"
+                } else {
+                    "Beri tahu bila ada versi baru"
+                },
+                if en {
+                    "Asks GitHub once a day, without personal data. Nothing is downloaded automatically."
+                } else {
+                    "Ditanyakan ke GitHub sekali sehari, tanpa data pribadi. Tidak ada unduhan otomatis."
+                },
+            );
+        }
 
         heading(ui, "Island");
         ui.label(if en { "Clicking the pill" } else { "Klik pada pil" });
@@ -913,7 +922,7 @@ impl SettingsApp {
 
     fn page_about(&mut self, ui: &mut egui::Ui) {
         let en = self.en();
-        heading(ui, "Dynamic Island");
+        heading(ui, "Island untuk Windows");
         ui.label(format!(
             "{} {}",
             if en { "Version" } else { "Versi" },
@@ -921,9 +930,9 @@ impl SettingsApp {
         ));
         ui.label(
             RichText::new(if en {
-                "An iPhone-style Dynamic Island for Windows, written in Rust."
+                "A living pill at the top of your Windows screen for music, timers and system status, written in Rust."
             } else {
-                "Dynamic Island bergaya iPhone untuk Windows, ditulis dengan Rust."
+                "Pil hidup di atas layar Windows untuk musik, timer, dan status sistem, ditulis dengan Rust."
             })
             .weak(),
         );
@@ -988,7 +997,7 @@ impl eframe::App for SettingsApp {
             .exact_size(190.0)
             .show(ui, |ui| {
                 ui.add_space(14.0);
-                ui.label(RichText::new("Dynamic Island").strong().size(17.0));
+                ui.label(RichText::new("Island untuk Windows").strong().size(17.0));
                 ui.add_space(10.0);
                 for page in PAGES {
                     let selected = self.page == page;
@@ -1221,4 +1230,12 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Berjalan sebagai paket MSIX (Microsoft Store / sideload)?
+fn packaged() -> bool {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+    let mut len = 0u32;
+    unsafe { GetCurrentPackageFamilyName(&mut len, None) == ERROR_INSUFFICIENT_BUFFER }
 }

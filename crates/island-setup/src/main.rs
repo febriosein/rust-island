@@ -1,7 +1,8 @@
-//! Installer Dynamic Island.
+//! Installer Island untuk Windows.
 //!
-//! - Dipasang per pengguna di `%LOCALAPPDATA%\Programs\Dynamic Island` (tanpa hak admin).
-//! - Shortcut Start Menu (Dynamic Island & Settings), entri di Pengaturan → Aplikasi terpasang
+//! - Dipasang per pengguna di `%LOCALAPPDATA%\Programs\Dynamic Island` (tanpa hak admin; nama
+//!   folder lama dipertahankan agar versi baru memperbarui instalasi yang ada).
+//! - Shortcut Start Menu (island & Pengaturan), entri di Pengaturan → Aplikasi terpasang
 //!   (HKCU), dan `uninstall.exe`.
 //! - "Mulai bersama Windows" disimpan di config island (island menyelaraskannya sendiri) dan
 //!   langsung didaftarkan di kunci Run dengan format yang sama dengan island.
@@ -44,7 +45,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
-const APP: &str = "Dynamic Island";
+const APP: &str = "Island untuk Windows";
+/// Nama folder instalasi. Tetap nama lama agar versi baru memperbarui instalasi yang ada.
+const DIR_NAME: &str = "Dynamic Island";
+/// Shortcut versi lama (0.9.0, sebelum ganti nama) yang dibersihkan saat memperbarui / menghapus.
+const LEGACY_SHORTCUTS: [&str; 2] = ["Dynamic Island.lnk", "Dynamic Island Settings.lnk"];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DynamicIsland";
 /// Sama dengan `system::RUN_KEY` / `RUN_VALUE` di island.
@@ -198,7 +203,7 @@ fn env_dir(var: &str) -> Result<PathBuf> {
 }
 
 fn default_dir() -> Result<PathBuf> {
-    Ok(env_dir("LOCALAPPDATA")?.join("Programs").join(APP))
+    Ok(env_dir("LOCALAPPDATA")?.join("Programs").join(DIR_NAME))
 }
 
 fn start_menu() -> Result<PathBuf> {
@@ -208,17 +213,32 @@ fn start_menu() -> Result<PathBuf> {
 fn shortcuts() -> Result<[(PathBuf, &'static str, &'static str); 2]> {
     let menu = start_menu()?;
     Ok([
+        (menu.join(format!("{APP}.lnk")), "island.exe", APP),
         (
-            menu.join(format!("{APP}.lnk")),
-            "island.exe",
-            "Dynamic Island untuk Windows",
-        ),
-        (
-            menu.join(format!("{APP} Settings.lnk")),
+            menu.join(t(
+                "Island untuk Windows — Pengaturan.lnk",
+                "Island untuk Windows — Settings.lnk",
+            )),
             "island-settings.exe",
-            "Pengaturan Dynamic Island",
+            t("Pengaturan Island untuk Windows", "Island untuk Windows settings"),
         ),
     ])
+}
+
+/// Semua nama shortcut yang pernah dibuat installer (semua bahasa + nama lama sebelum 0.9.1).
+fn all_shortcut_paths() -> Result<Vec<PathBuf>> {
+    let menu = start_menu()?;
+    let current = [
+        format!("{APP}.lnk"),
+        "Island untuk Windows — Pengaturan.lnk".to_string(),
+        "Island untuk Windows — Settings.lnk".to_string(),
+    ];
+    Ok(current
+        .iter()
+        .map(String::as_str)
+        .chain(LEGACY_SHORTCUTS)
+        .map(|n| menu.join(n))
+        .collect())
 }
 
 // ------------------------------------------------------------------ pasang
@@ -239,8 +259,8 @@ fn install(o: &Opts) -> Result<Outcome> {
         && !confirm(&format!(
             "{}\n\n{}\n{}\n\n{}",
             t(
-                "Pasang Dynamic Island untuk pengguna ini?",
-                "Install Dynamic Island for this user?"
+                "Pasang Island untuk Windows untuk pengguna ini?",
+                "Install Island untuk Windows for this user?"
             ),
             t("Lokasi:", "Location:"),
             dir.display(),
@@ -272,6 +292,10 @@ fn install(o: &Opts) -> Result<Outcome> {
     let island = dir.join("island.exe");
     if !o.no_system {
         let icon = dir.join("island.ico");
+        // Shortcut lama (nama sebelumnya) tidak dibiarkan dobel setelah memperbarui.
+        for old in LEGACY_SHORTCUTS {
+            let _ = std::fs::remove_file(start_menu()?.join(old));
+        }
         for (lnk, exe, desc) in shortcuts()? {
             create_shortcut(&lnk, &dir.join(exe), &icon, desc)?;
         }
@@ -280,8 +304,8 @@ fn install(o: &Opts) -> Result<Outcome> {
             o.autostart
         } else {
             yes(t(
-                "Jalankan Dynamic Island otomatis saat Windows dimulai?\n\n(Bisa diubah kapan saja di Settings → Umum.)",
-                "Start Dynamic Island automatically with Windows?\n\n(You can change this anytime in Settings → General.)",
+                "Jalankan Island otomatis saat Windows dimulai?\n\n(Bisa diubah kapan saja di Settings → Umum.)",
+                "Start Island automatically with Windows?\n\n(You can change this anytime in Settings → General.)",
             ))
         };
         if autostart {
@@ -292,8 +316,8 @@ fn install(o: &Opts) -> Result<Outcome> {
         o.launch
     } else {
         yes(t(
-            "Dynamic Island sudah terpasang. Jalankan sekarang?",
-            "Dynamic Island is installed. Run it now?",
+            "Island untuk Windows sudah terpasang. Jalankan sekarang?",
+            "Island untuk Windows is installed. Run it now?",
         ))
     };
     if launch {
@@ -488,8 +512,8 @@ fn close_running(dir: &Path, quiet: bool) -> Result<bool> {
     }
     if !quiet
         && !confirm(t(
-            "Dynamic Island sedang berjalan dan akan ditutup untuk melanjutkan.",
-            "Dynamic Island is running and will be closed to continue.",
+            "Island sedang berjalan dan akan ditutup untuk melanjutkan.",
+            "Island is running and will be closed to continue.",
         ))
     {
         return Ok(false);
@@ -535,8 +559,8 @@ fn uninstall(o: &Opts) -> Result<Outcome> {
 
     if !o.quiet
         && !confirm(t(
-            "Hapus Dynamic Island dari PC ini?",
-            "Remove Dynamic Island from this PC?",
+            "Hapus Island untuk Windows dari PC ini?",
+            "Remove Island untuk Windows from this PC?",
         ))
     {
         schedule_self_delete(&me);
@@ -562,7 +586,7 @@ fn uninstall(o: &Opts) -> Result<Outcome> {
     }
     let _ = std::fs::remove_dir(&dir); // hanya bila kosong
     if !o.no_system {
-        for (lnk, _, _) in shortcuts()? {
+        for lnk in all_shortcut_paths()? {
             let _ = std::fs::remove_file(lnk);
         }
         unsafe {
@@ -582,8 +606,8 @@ fn uninstall(o: &Opts) -> Result<Outcome> {
         o.purge
     } else {
         yes(t(
-            "Hapus juga pengaturan dan data Dynamic Island (config, log, status timer)?\n\nPilih \"No\" bila ingin memasangnya lagi nanti dengan pengaturan yang sama.",
-            "Also delete Dynamic Island settings and data (config, logs, timer state)?\n\nChoose \"No\" to keep them for a later reinstall.",
+            "Hapus juga pengaturan dan data Island (config, log, status timer)?\n\nPilih \"No\" bila ingin memasangnya lagi nanti dengan pengaturan yang sama.",
+            "Also delete Island settings and data (config, logs, timer state)?\n\nChoose \"No\" to keep them for a later reinstall.",
         ))
     };
     if purge {
@@ -596,8 +620,8 @@ fn uninstall(o: &Opts) -> Result<Outcome> {
     if !o.quiet {
         message(
             t(
-                "Dynamic Island sudah dihapus.",
-                "Dynamic Island has been removed.",
+                "Island untuk Windows sudah dihapus.",
+                "Island untuk Windows has been removed.",
             ),
             MB_OK | MB_ICONINFORMATION,
         );

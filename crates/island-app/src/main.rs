@@ -190,7 +190,7 @@ fn apply_accessibility(app: &mut App, renderer: &mut Renderer) {
     app.invalidate();
 }
 
-const TRAY_TIP: &str = "Dynamic Island";
+const TRAY_TIP: &str = "Island untuk Windows";
 
 /// Status `api.enabled` terakhir (dibaca server setiap putaran).
 static API_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -405,9 +405,12 @@ fn main() -> Result<()> {
         })
     });
     // Pengecekan versi baru (sekali sehari, hanya pemberitahuan). Tidak di mode demo / dev.
+    // Versi Microsoft Store (MSIX terpasang) diperbarui oleh Store sendiri; kebijakan Store juga
+    // melarang mengarahkan pengguna memperbarui di luar Store, jadi cek ini tidak berjalan di sana.
+    let packaged = system::package_family().is_some();
     let (update_tx, update_rx) = mpsc::channel::<update::Release>();
     let updates = real.then(|| {
-        update::UpdateChecker::spawn(app.config.general.check_updates, move |release| {
+        update::UpdateChecker::spawn(app.config.general.check_updates && !packaged, move |release| {
             let _ = update_tx.send(release);
             wake_ui(wake);
         })
@@ -567,7 +570,7 @@ fn main() -> Result<()> {
                         now,
                     );
                     if let Some(u) = &updates {
-                        u.set_enabled(app.config.general.check_updates);
+                        u.set_enabled(app.config.general.check_updates && !packaged);
                     }
                     if let Some(p) = problems.first() {
                         app.show_alert(

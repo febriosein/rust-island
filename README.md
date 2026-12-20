@@ -1,6 +1,7 @@
 # dynamicrust
 
-Island bergaya Dynamic Island iPhone untuk Windows 11, ditulis dengan Rust.
+**Island untuk Windows**: pil hidup di tengah atas layar Windows 11 untuk musik, timer, notifikasi,
+dan status sistem. Terinspirasi Dynamic Island iPhone, ditulis dengan Rust.
 
 <p align="center">
   <img src="docs/img/transisi-musik.gif" alt="Island berubah dari pil diam menjadi musik compact, terbuka menjadi kartu musik, berganti lagu, lalu kembali compact">
@@ -103,6 +104,25 @@ gh workflow run release.yml -f tag=v0.9.0
 ```
 
 Kode selalu dibangun dari commit tag itu, bukan dari branch tempat workflow dijalankan.
+
+### Microsoft Store
+
+Versi Store bernama **Island untuk Windows**. Store yang menandatangani paketnya (tanpa sertifikat
+sendiri dan tanpa peringatan SmartScreen) dan mengurus pembaruan. Pengecekan versi ke GitHub
+otomatis mati di versi ini. Langkah Partner Center, teks listing ID/EN, dan catatan sertifikasi
+ada di [docs/store/listing.md](docs/store/listing.md); kebijakan privasi di
+[docs/privasi.md](docs/privasi.md).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build-msix.ps1 -Store
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\store-screenshots.ps1
+```
+
+Paket (`dist\store\IslandUntukWindows-<versi>.msix`) memakai identitas dari
+`packaging\store-identity.json`, yang diisi dari Partner Center → Product identity.
 
 ### Paket MSIX (opsional)
 

@@ -1,0 +1,6 @@
+{
+  "_petunjuk": "Isi dari Partner Center: app 'Island untuk Windows' > Product management > Product identity. Nilai ini publik (tampil di Store), bukan rahasia.",
+  "IdentityName": "ISI-Package/Identity/Name",
+  "Publisher": "ISI-Package/Identity/Publisher (CN=...)",
+  "PublisherDisplayName": "ISI-Package/Properties/PublisherDisplayName"
+}

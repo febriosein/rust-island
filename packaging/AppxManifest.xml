@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Template paket MSIX Dynamic Island. {{VERSION}} dan {{PUBLISHER}} diisi oleh build-msix.ps1. -->
+<!-- Template paket MSIX Island untuk Windows. {{IDENTITY_NAME}}, {{PUBLISHER}}, {{PUBLISHER_DISPLAY_NAME}}
+     dan {{VERSION}} diisi oleh build-msix.ps1 (mode -Store: dari packaging/store-identity.json,
+     yaitu nilai "Product identity" di Partner Center). -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
@@ -9,11 +11,11 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap3 desktop desktop6 rescap">
 
-  <Identity Name="Dynamicrust.DynamicIsland" Publisher="{{PUBLISHER}}" Version="{{VERSION}}" ProcessorArchitecture="x64" />
+  <Identity Name="{{IDENTITY_NAME}}" Publisher="{{PUBLISHER}}" Version="{{VERSION}}" ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Dynamic Island</DisplayName>
-    <PublisherDisplayName>dynamicrust</PublisherDisplayName>
+    <DisplayName>Island untuk Windows</DisplayName>
+    <PublisherDisplayName>{{PUBLISHER_DISPLAY_NAME}}</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <!-- config.toml & log tetap di %APPDATA% / %LOCALAPPDATA% asli (bisa dibuka editor lain),
          tidak dialihkan ke folder privat paket. -->
@@ -32,24 +34,24 @@
 
   <Applications>
     <Application Id="Island" Executable="island.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Dynamic Island" Description="Dynamic Island bergaya iPhone untuk Windows"
+      <uap:VisualElements DisplayName="Island untuk Windows" Description="Pil hidup di atas layar untuk musik, timer, dan status sistem"
         BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
         <!-- Autostart resmi untuk aplikasi terpaket (diaktifkan dari Settings / menu tray). -->
         <desktop:Extension Category="windows.startupTask" Executable="island.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="IslandStartup" Enabled="false" DisplayName="Dynamic Island" />
+          <desktop:StartupTask TaskId="IslandStartup" Enabled="false" DisplayName="Island untuk Windows" />
         </desktop:Extension>
       </Extensions>
     </Application>
 
     <Application Id="Settings" Executable="island-settings.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Dynamic Island — Pengaturan" Description="Pengaturan Dynamic Island"
+      <uap:VisualElements DisplayName="Island untuk Windows — Pengaturan" Description="Pengaturan Island untuk Windows"
         BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
     </Application>
 
     <!-- CLI: `islandctl` bisa dipanggil dari terminal mana pun. -->
     <Application Id="Ctl" Executable="islandctl.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="islandctl" Description="CLI Dynamic Island" AppListEntry="none"
+      <uap:VisualElements DisplayName="islandctl" Description="CLI Island untuk Windows" AppListEntry="none"
         BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
         <uap3:Extension Category="windows.appExecutionAlias" Executable="islandctl.exe" EntryPoint="Windows.FullTrustApplication">
