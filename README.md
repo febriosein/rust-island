@@ -46,6 +46,40 @@ file terkompresi. Ikon exe dibuat dari `packaging\island.ico` (`packaging\make-i
 disematkan lewat `packaging\winres.rs`. Exe belum ditandatangani; untuk dibagikan luas, tanda
 tangani dengan sertifikat code signing agar SmartScreen tidak memperingatkan.
 
+#### Rilis lewat tag
+
+GitHub Release dibuat oleh workflow [`.github/workflows/release.yml`](.github/workflows/release.yml).
+Naikkan `version` di `[workspace.package]` pada `Cargo.toml`, commit, lalu push tag dengan versi
+yang sama dan awalan `v`:
+
+```powershell
+git tag v1.0.0
+```
+
+```powershell
+git push origin v1.0.0
+```
+
+Workflow menjalankan `build-dist.ps1` di runner `windows-latest`, lalu mengunggah Setup.exe, ZIP
+portable, dan `SHA256SUMS.txt` ke release tag itu:
+
+- **Release belum ada**: dibuat dengan judul "Dynamic Island <versi>" dan catatan berisi tabel
+  unduhan serta checksum. Pesan tag beranotasi (`git tag -a v1.0.0 -F catatan.md`) menjadi
+  pembuka catatan. Tag berakhiran seperti `-rc.1` ditandai prerelease.
+- **Release sudah ada**: asetnya diganti (`--clobber`), dan baris checksum `<sha256>  <file>` di
+  catatan rilis disamakan dengan aset baru. Bagian lain catatan tidak diubah.
+- **Versi di `Cargo.toml` tidak sama dengan tag**: workflow gagal sebelum build, dengan pesan
+  yang menyebut kedua versi.
+
+Tag memicu workflow hanya bila commit-nya sudah memuat `release.yml`. Untuk membangun ulang aset
+tag yang sudah ada (mis. `v0.9.0`), buka **Actions → Release → Run workflow** dan isi `tag`, atau:
+
+```powershell
+gh workflow run release.yml -f tag=v0.9.0
+```
+
+Kode selalu dibangun dari commit tag itu, bukan dari branch tempat workflow dijalankan.
+
 ### Paket MSIX (opsional)
 
 Agar terpasang seperti aplikasi biasa (Start, uninstall, autostart resmi, perintah `islandctl` di

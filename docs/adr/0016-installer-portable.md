@@ -34,6 +34,17 @@ build tidak punya Inno Setup, NSIS, atau WiX.
   yang ditulis `build.rs` (`packaging\winres.rs`) dan diterima langsung oleh linker MSVC.
 - Build workspace biasa membuat installer dengan payload kosong, sehingga test dan clippy tetap
   cepat. Installer berisi hanya dibuat oleh `build-dist.ps1`.
+- **Rilis lewat tag** (`.github/workflows/release.yml`): push tag `v<versi>`, atau jalankan
+  workflow secara manual dengan input `tag` untuk tag yang sudah ada.
+  - Runner `windows-latest` menjalankan `build-dist.ps1` dengan Windows PowerShell 5.1, sama
+    seperti di mesin pengembang. Kode diambil dari commit tag.
+  - Sebelum build, versi `[workspace.package]` di `Cargo.toml` (dibaca dengan cara yang sama
+    seperti `build-dist.ps1`) harus sama dengan tag tanpa awalan `v`. Kalau tidak, workflow gagal.
+  - Aset diunggah dengan `gh release` dan `GITHUB_TOKEN` (`contents: write`). Release baru diberi
+    judul "Dynamic Island <versi>" dan catatan berisi tabel unduhan dan checksum, diawali pesan
+    tag bila tagnya beranotasi. Tag dengan akhiran `-...` menjadi prerelease.
+  - Bila release sudah ada, aset diganti (`--clobber`) dan hanya baris checksum di catatan yang
+    diperbarui, karena hasil build ulang belum tentu identik byte demi byte.
 
 ## Konsekuensi
 
@@ -43,3 +54,7 @@ build tidak punya Inno Setup, NSIS, atau WiX.
 - Diuji: instal senyap ke folder sementara (semua file identik dengan hasil build), uninstall
   (folder & salinan sementara terhapus). Dialog interaktif, shortcut, dan entri registry perlu
   diuji di PC sungguhan (lihat checklist rilis).
+- Rilis tidak lagi bergantung pada mesin pengembang: aset dan `SHA256SUMS.txt` dibuat di runner
+  GitHub dari commit tag. Langkah-langkah workflow diuji lokal (Windows PowerShell 5.1 dan Git
+  Bash dengan output dialihkan seperti di runner, `gh` tiruan). Workflow-nya sendiri baru teruji
+  di GitHub pada tag pertama yang memakainya.

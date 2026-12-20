@@ -1,0 +1,144 @@
+name: Release
+
+# Membangun installer, ZIP portable, dan SHA256SUMS.txt (packaging\build-dist.ps1), lalu
+# menaruhnya di GitHub Release untuk tag v<versi>.
+#
+#   git tag v1.0.0 && git push origin v1.0.0
+#
+# Atau Actions > Release > Run workflow dengan tag yang sudah ada di GitHub, misalnya untuk
+# membangun ulang aset rilis. Versi di Cargo.toml ([workspace.package]) harus sama dengan tag.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag yang sudah ada di GitHub, mis. v1.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    # GH_TOKEN hanya diberikan ke langkah yang memakai gh, bukan ke build (build script crate).
+    steps:
+      - name: Periksa tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' tidak berformat v<versi>, mis. v1.0.0 atau v1.0.0-rc.1."
+            exit 1
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent; then
+            echo "::error::Tag $TAG tidak ada di $GITHUB_REPOSITORY. Buat dan push dulu: git tag $TAG && git push origin $TAG"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Cocokkan versi Cargo.toml dengan tag
+        shell: powershell
+        run: |
+          # Dibaca persis seperti di packaging\build-dist.ps1, yang memberi nama file dist\.
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -cne $env:TAG) {
+            Write-Output "::error file=Cargo.toml::Versi di Cargo.toml ($version) tidak cocok dengan tag $env:TAG. Samakan version di [workspace.package] dengan tag (tanpa awalan v), commit, lalu buat tag di commit itu."
+            exit 1
+          }
+          Write-Output "Versi $version cocok dengan tag $env:TAG."
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build installer, ZIP portable & checksum
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File packaging\build-dist.ps1
+
+      - name: Periksa hasil build
+        shell: bash
+        run: |
+          VERSION="${TAG#v}"
+          for f in "dist/DynamicIsland-$VERSION-Setup.exe" "dist/DynamicIsland-$VERSION-Portable-x64.zip" dist/SHA256SUMS.txt; do
+            if [[ ! -s "$f" ]]; then
+              echo "::error::$f tidak ada atau kosong. Nama file dist\\ mengikuti versi di Cargo.toml."
+              exit 1
+            fi
+          done
+          (cd dist && tr -d '\r' < SHA256SUMS.txt | sha256sum -c -)
+
+      - name: Unggah ke GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${TAG#v}"
+          files=("dist/DynamicIsland-$VERSION-Setup.exe" "dist/DynamicIsland-$VERSION-Portable-x64.zip" dist/SHA256SUMS.txt)
+          sums="$(tr -d '\r' < dist/SHA256SUMS.txt)"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $TAG sudah ada: aset diganti."
+            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+            # Baris checksum "<sha256>  <file>" di catatan rilis ikut diganti, agar sama dengan aset baru.
+            # sed -b: tanpa -b, sed Git Bash membuang CR di semua baris catatan.
+            body="$RUNNER_TEMP/body.md"
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$body"
+            cp "$body" "$body.new"
+            while read -r hash name; do
+              sed -b -E -i "s/^[0-9a-f]{64}  ${name//./\\.}(\r?)\$/$hash  $name\1/" "$body.new"
+            done <<< "$sums"
+            if ! cmp -s "$body" "$body.new"; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$body.new"
+              echo "Checksum di catatan rilis diperbarui."
+            fi
+          else
+            echo "Release $TAG belum ada: dibuat."
+            notes="$RUNNER_TEMP/notes.md"
+            object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')"
+            {
+              # Pesan tag beranotasi (git tag -a $TAG -F catatan.md) menjadi pembuka catatan rilis.
+              if [[ "$object" == "tag "* ]]; then
+                gh api "repos/$GITHUB_REPOSITORY/git/tags/${object#tag }" --jq .message
+                echo
+              fi
+              cat <<EOF
+          ## Unduh
+
+          | File | Keterangan |
+          |---|---|
+          | **DynamicIsland-$VERSION-Setup.exe** | Installer (disarankan). Dipasang untuk pengguna ini saja, tanpa hak admin. Muncul di Start dan Aplikasi terpasang, dan bisa di-uninstall. |
+          | **DynamicIsland-$VERSION-Portable-x64.zip** | Tanpa instalasi: ekstrak, lalu jalankan \`island.exe\`. |
+          | **SHA256SUMS.txt** | Checksum SHA-256 kedua file di atas. |
+
+          Butuh Windows 10/11 64-bit. File belum ditandatangani, jadi SmartScreen mungkin menampilkan "Windows protected your PC". Pilih **More info** lalu **Run anyway**.
+
+          ## Checksum (SHA-256)
+
+          \`\`\`
+          $sums
+          \`\`\`
+          EOF
+            } > "$notes"
+            flags=()
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Dynamic Island $VERSION" --notes-file "$notes" "${flags[@]}"
+          fi
+
+          echo "Rilis: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
