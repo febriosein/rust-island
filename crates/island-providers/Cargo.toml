@@ -16,6 +16,9 @@ windows-collections = "0.101"
 workspace = true
 features = [
     "Foundation",
+    "Devices_Radios",
+    "Networking_NetworkOperators",
+    "Win32_System_Power",
     "Foundation_Collections",
     "ApplicationModel",
     "UI_Notifications",

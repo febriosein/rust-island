@@ -159,6 +159,16 @@ pub struct Hud {
     pub network: bool,
     pub unlock: bool,
     pub key_lock: bool,
+    /// Mode pesawat menyala / mati.
+    pub airplane: bool,
+    /// Bluetooth / Wi-Fi dinyalakan atau dimatikan.
+    pub radios: bool,
+    /// Lampu malam menyala / mati.
+    pub night_light: bool,
+    /// Mode daya berganti (hemat daya / seimbang / performa).
+    pub power_mode: bool,
+    /// Hotspot seluler tampil sebagai aktivitas selama menyala.
+    pub hotspot: bool,
 }
 
 impl Default for Hud {
@@ -174,6 +184,11 @@ impl Default for Hud {
             network: true,
             unlock: true,
             key_lock: true,
+            airplane: true,
+            radios: true,
+            night_light: true,
+            power_mode: true,
+            hotspot: true,
         }
     }
 }

@@ -69,7 +69,7 @@ perubahan langsung berlaku tanpa tombol Simpan.
 - **Umum**: bahasa (otomatis dari bahasa/region Windows, Indonesia, Inggris), mulai bersama
   Windows, mode klik (buka/tutup island, atau seperti iPhone: klik = buka app musik, tahan =
   buka island), sembunyikan saat layar penuh, waktu auto-collapse, scroll volume, swipe.
-- **Media**, **HUD sistem** (10 sakelar), **Notifikasi** (panggilan, sembunyikan isi pesan,
+- **Media**, **HUD sistem** (15 sakelar), **Notifikasi** (panggilan, sembunyikan isi pesan,
   durasi banner, app yang dibisukan), **Privasi & Fokus**, **Shelf & Timer** (pilihan menit).
 - **Aksesibilitas**: kurangi gerakan, kontras tinggi (garis tepi putih), ukuran teks — masing-
   masing bisa mengikuti Windows.
@@ -104,14 +104,21 @@ dibuka user yang sama) ada di [docs/api.md](docs/api.md); contoh PowerShell, Nod
 Island berubah sebentar menjadi HUD saat: volume atau mute berubah, mikrofon di-mute,
 headset/perangkat audio tersambung, charger dicolok/dicabut, baterai lemah (20/10/5%), penghemat
 energi aktif, Wi-Fi/Ethernet tersambung atau putus, brightness layar laptop berubah, Windows
-dibuka dari lock screen (animasi gembok), dan Caps/Num Lock ditekan. HUD tidak menyela saat island
-sedang dibuka atau saat ada app fullscreen; klik HUD untuk menutupnya.
+dibuka dari lock screen (animasi gembok), Caps/Num Lock ditekan, mode pesawat menyala/mati,
+Bluetooth atau Wi-Fi dinyalakan/dimatikan, lampu malam (Night light) menyala/mati, mode daya
+berganti (hemat daya / seimbang / performa), dan baterai terisi penuh. HUD tidak menyela saat
+island sedang dibuka atau saat ada app fullscreen; klik HUD untuk menutupnya.
+
+**Hotspot seluler** tampil seperti Personal Hotspot iPhone selama menyala: cincin hijau di pil
+plus jumlah perangkat yang tersambung; buka island untuk melihat detail, ketuk untuk membuka
+pengaturan hotspot Windows.
 
 ### Notifikasi, privasi, Focus
 
 - **Banner notifikasi**: notifikasi Windows baru tampil di island (ikon app, judul, isi) selama
   5 detik; banyak notifikasi mengantre. Panggilan masuk (Teams, WhatsApp, Discord, …) tampil
-  sebagai banner hijau dengan tombol buka app. Notifikasi yang Windows sendiri tidak tampilkan
+  sebagai banner dengan avatar inisial penelepon, tombol tolak (merah) dan angkat (hijau) seperti
+  iPhone. Notifikasi yang Windows sendiri tidak tampilkan
   (banner app dimatikan, Do Not Disturb) juga tidak ditampilkan.
 - **Indikator privasi**: titik hijau (kamera), oranye (mikrofon), atau merah (layar direkam) di
   dalam pil selama dipakai, plus alert singkat saat mulai.

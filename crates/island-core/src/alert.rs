@@ -8,6 +8,23 @@ pub enum LockKey {
     Num,
 }
 
+/// Radio yang bisa dinyalakan/dimatikan sendiri (Pusat Tindakan).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RadioKind {
+    Bluetooth,
+    Wifi,
+}
+
+/// Mode daya Windows (Pengaturan → Sistem → Daya & baterai).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PowerMode {
+    /// Efisiensi daya terbaik.
+    Efficiency,
+    Balanced,
+    /// Performa terbaik.
+    Performance,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum AlertKind {
     Volume {
@@ -63,6 +80,25 @@ pub enum AlertKind {
     Focus {
         active: bool,
     },
+    /// Mode pesawat menyala/mati.
+    Airplane {
+        on: bool,
+    },
+    /// Bluetooth / Wi-Fi dinyalakan atau dimatikan.
+    Radio {
+        kind: RadioKind,
+        on: bool,
+    },
+    /// Lampu malam (Night light) menyala/mati.
+    NightLight {
+        on: bool,
+    },
+    /// Mode daya berganti.
+    PowerMode {
+        mode: PowerMode,
+    },
+    /// Baterai terisi penuh selagi mengisi daya.
+    BatteryFull,
     /// Pesan singkat dari island sendiri (mis. config tidak valid, hotkey bentrok).
     Notice {
         text: String,
@@ -102,7 +138,12 @@ impl AlertKind {
             AlertKind::Notification { .. } => AlertSize::Banner,
             AlertKind::Custom { text, .. } if !text.is_empty() => AlertSize::Banner,
             AlertKind::Custom { .. } => AlertSize::Large,
-            AlertKind::Mic { .. } | AlertKind::KeyLock { .. } | AlertKind::Focus { .. } => AlertSize::Medium,
+            AlertKind::Mic { .. }
+            | AlertKind::KeyLock { .. }
+            | AlertKind::Focus { .. }
+            | AlertKind::Airplane { .. }
+            | AlertKind::Radio { .. }
+            | AlertKind::NightLight { .. } => AlertSize::Medium,
             _ => AlertSize::Large,
         }
     }
@@ -125,6 +166,7 @@ impl AlertKind {
             (AlertKind::KeyLock { key: a, .. }, AlertKind::KeyLock { key: b, .. }) => a == b,
             (AlertKind::Notification { id: a, .. }, AlertKind::Notification { id: b, .. }) => a == b,
             (AlertKind::Privacy { kind: a, .. }, AlertKind::Privacy { kind: b, .. }) => a == b,
+            (AlertKind::Radio { kind: a, .. }, AlertKind::Radio { kind: b, .. }) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }

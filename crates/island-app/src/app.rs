@@ -9,14 +9,15 @@ use island_config::{ClickAction, Config, HotkeySpec};
 use island_core::i18n;
 use island_core::view::{self, ExternalView, ShelfFileView, StopwatchView, TimerView, UNLOCK_STAGE};
 use island_core::{
-    Action, ActivityEntry, ActivityKind, Alert, AlertKind, Artwork, Countdown, Key, MediaSnapshot, Motion,
-    Placed, PlaybackStatus, Presentation, Priority, PrivacyKind, Rect, Scene, ShapeAnim, ShapeGeometry,
-    ShapeTarget, Stopwatch, ViewModel, scheduler,
+    Action, ActivityEntry, ActivityKind, Alert, AlertKind, Artwork, Countdown, HotspotView, Key,
+    MediaSnapshot, Motion, Placed, PlaybackStatus, PowerMode, Presentation, Priority, PrivacyKind, RadioKind,
+    Rect, Scene, ShapeAnim, ShapeGeometry, ShapeTarget, Stopwatch, Transition, ViewModel, scheduler,
 };
 use island_ipc::{ApiError, ErrorCode, Event as IpcEvent, MAX_ACTIVITIES};
 use island_providers::media::MediaCommand;
 use island_providers::notifications::NotificationEvent;
 use island_providers::privacy::PrivacyState;
+use island_providers::quick::{EffectiveMode, QuickEvent};
 use island_providers::system::SystemEvent;
 
 use crate::window::{Button, HitShape, Hotkey, MenuItem, PowerStatus};
@@ -29,11 +30,51 @@ const VOLUME_STEP: f32 = 0.02;
 const MEDIA_GONE_GRACE: f64 = 1.5;
 const LONG_PRESS: f64 = 0.45;
 const APPEAR_DELAY: f64 = 0.06;
+/// Setelah mode pesawat / radio berubah, perubahan radio & jaringan berikutnya (akibatnya)
+/// tidak menampilkan alert lagi selama ini.
+const RADIO_QUIET: f64 = 3.0;
+
+/// Status pengaturan cepat terakhir yang diketahui.
+struct QuickState {
+    airplane: Option<bool>,
+    bluetooth: Option<bool>,
+    wifi: Option<bool>,
+    night: Option<bool>,
+    power_mode: Option<EffectiveMode>,
+    /// Jam saat mode pesawat / radio terakhir berubah.
+    radio_at: f64,
+}
+
+impl Default for QuickState {
+    fn default() -> Self {
+        Self {
+            airplane: None,
+            bluetooth: None,
+            wifi: None,
+            night: None,
+            power_mode: None,
+            radio_at: f64::NEG_INFINITY,
+        }
+    }
+}
+
+/// Mode daya yang ditampilkan (penghemat energi & mode game tidak).
+fn power_mode(m: EffectiveMode) -> Option<PowerMode> {
+    match m {
+        EffectiveMode::Efficiency => Some(PowerMode::Efficiency),
+        EffectiveMode::Balanced => Some(PowerMode::Balanced),
+        EffectiveMode::Performance => Some(PowerMode::Performance),
+        EffectiveMode::Saver | EffectiveMode::Other => None,
+    }
+}
+
 /// Ganti isi: island mengecil ke ukuran diam selama ini dulu, lalu melebar ke isi baru
-/// (iPhone: ±0,27 dtk).
-const SWAP_HOLD: f64 = 0.24;
-/// Isi baru muncul saat bentuk sudah ±80% (iPhone: ±0,25 dtk setelah island mulai melebar).
-const CONTENT_LAG: f64 = 0.24;
+/// (iPhone: ±0,27 dtk). Sedikit lebih singkat: pil mulai melebar sebelum benar-benar berhenti,
+/// sehingga belokannya mengalir.
+const SWAP_HOLD: f64 = 0.2;
+/// Jeda isi baru. iPhone menunggu bentuk ±80% (±0,25 dtk); di sini isi menempel ke tepi bentuk
+/// (lihat `scene::Area`), jadi bisa mulai memudar masuk lebih awal tanpa terlihat "melompat".
+const CONTENT_LAG: f64 = 0.14;
 
 pub const MENU_OPEN: u32 = 1;
 pub const MENU_TOGGLE: u32 = 2;
@@ -90,6 +131,8 @@ pub enum Effect {
     Volume(f32),
     OpenSource(String),
     OpenFile(PathBuf),
+    /// Buka URI Windows (halaman Pengaturan).
+    OpenUri(&'static str),
     /// Seret file shelf keluar island (drag-and-drop OLE).
     DragOut(Vec<PathBuf>),
     /// Panel bagikan Windows (Nearby Share, email, dll.).
@@ -171,6 +214,10 @@ pub struct App {
     privacy_ready: bool,
     last_timer: f64,
     externals: Vec<External>,
+    /// Hotspot seluler yang menyala: (jumlah perangkat, sejak).
+    hotspot: Option<(u32, f64)>,
+    /// Status pengaturan cepat terakhir (acuan agar hanya perubahan yang memicu alert).
+    quick: QuickState,
     next_handle: u16,
     ipc_events: Vec<IpcEvent>,
     alert_images: Vec<Artwork>,
@@ -269,6 +316,8 @@ impl App {
             privacy_ready: false,
             last_timer: 300.0,
             externals: Vec::new(),
+            hotspot: None,
+            quick: QuickState::default(),
             next_handle: 1,
             ipc_events: Vec::new(),
             alert_images: Vec::new(),
@@ -336,6 +385,16 @@ impl App {
                 kind: Self::external_kind(e),
                 priority: e.priority,
                 since: e.since,
+            });
+        }
+        if let Some((_, since)) = self.hotspot
+            && self.config.hud.hotspot
+        {
+            // Seperti iPhone: hotspot tampil terus tapi mengalah pada aktivitas lain.
+            list.push(ActivityEntry {
+                kind: ActivityKind::Hotspot,
+                priority: Priority::Low,
+                since,
             });
         }
         if !self.shelf.is_empty() || self.drop_hover {
@@ -730,6 +789,10 @@ impl App {
                 name,
             },
         };
+        // Jaringan putus/tersambung akibat mode pesawat atau Wi-Fi yang baru diubah: sudah ada alertnya.
+        if matches!(kind, AlertKind::Network { .. }) && now - self.quick.radio_at < RADIO_QUIET {
+            return;
+        }
         self.show_alert(kind, now);
     }
 
@@ -756,6 +819,10 @@ impl App {
         if s.saver != prev.saver {
             self.show_alert(AlertKind::EnergySaver { on: s.saver }, now);
         }
+        // Mengisi daya sampai penuh.
+        if s.ac && prev.ac && prev.percent.is_some_and(|p| p < 100) && s.percent == Some(100) {
+            self.show_alert(AlertKind::BatteryFull, now);
+        }
     }
 
     /// Brightness layar (0..100). Windows mengirim nilai saat ini sewaktu mendaftar → acuan.
@@ -771,6 +838,62 @@ impl App {
                 },
                 now,
             );
+        }
+    }
+
+    // ---------------------------------------------------------------- pengaturan cepat
+
+    /// Mode pesawat, Bluetooth/Wi-Fi, lampu malam, hotspot, mode daya. Nilai pertama = acuan.
+    pub fn on_quick(&mut self, event: QuickEvent, now: f64) {
+        let q = &mut self.quick;
+        let flip = |slot: &mut Option<bool>, on: bool| slot.replace(on).is_some_and(|p| p != on);
+        let alert = match event {
+            QuickEvent::Airplane(on) => {
+                let changed = flip(&mut q.airplane, on);
+                if changed {
+                    q.radio_at = now;
+                }
+                changed.then_some(AlertKind::Airplane { on })
+            }
+            // Radio ikut berubah saat mode pesawat diganti: cukup satu alert (mode pesawat).
+            QuickEvent::Bluetooth(on) => {
+                let changed = flip(&mut q.bluetooth, on) && now - q.radio_at > RADIO_QUIET;
+                if changed {
+                    q.radio_at = now;
+                }
+                changed.then_some(AlertKind::Radio {
+                    kind: RadioKind::Bluetooth,
+                    on,
+                })
+            }
+            QuickEvent::Wifi(on) => {
+                let changed = flip(&mut q.wifi, on) && now - q.radio_at > RADIO_QUIET;
+                if changed {
+                    q.radio_at = now;
+                }
+                changed.then_some(AlertKind::Radio {
+                    kind: RadioKind::Wifi,
+                    on,
+                })
+            }
+            QuickEvent::NightLight(on) => flip(&mut q.night, on).then_some(AlertKind::NightLight { on }),
+            // Masuk/keluar penghemat energi sudah punya alert sendiri; mode game tidak ditampilkan.
+            QuickEvent::PowerMode(m) => match (q.power_mode.replace(m).and_then(power_mode), power_mode(m)) {
+                (Some(prev), Some(mode)) if prev != mode => Some(AlertKind::PowerMode { mode }),
+                _ => None,
+            },
+            QuickEvent::Hotspot { on, clients } => {
+                let before = self.hotspot;
+                self.hotspot = on.then(|| (clients, before.map_or(now, |(_, since)| since)));
+                if before.is_some() != on {
+                    self.recompute(now);
+                }
+                self.dirty = true;
+                None
+            }
+        };
+        if let Some(kind) = alert {
+            self.show_alert(kind, now);
         }
     }
 
@@ -978,6 +1101,11 @@ impl App {
             AlertKind::Focus { .. } => self.config.focus.alert,
             AlertKind::Notice { .. } => true,
             AlertKind::Custom { .. } => self.config.api.enabled,
+            AlertKind::Airplane { .. } => h.airplane,
+            AlertKind::Radio { .. } => h.radios,
+            AlertKind::NightLight { .. } => h.night_light,
+            AlertKind::PowerMode { .. } => h.power_mode,
+            AlertKind::BatteryFull => h.power,
         }
     }
 
@@ -1495,6 +1623,7 @@ impl App {
             Action::TimerCancel => self.cancel_timer(now),
             Action::TimerRepeat => self.repeat_timer(now),
             Action::DismissNotification => self.dismiss_alert(now),
+            Action::OpenHotspotSettings => effects.push(Effect::OpenUri("ms-settings:network-mobilehotspot")),
             Action::OpenNotification => {
                 if let Some(a) = self.alert.take() {
                     if let AlertKind::Notification { app_id, .. } = a.kind {
@@ -1965,6 +2094,10 @@ impl App {
             shelf: (!self.shelf.is_empty() || self.drop_hover).then_some(shelf.as_slice()),
             privacy: self.privacy.strongest(),
             externals: &externals,
+            hotspot: self
+                .hotspot
+                .filter(|_| self.config.hud.hotspot)
+                .map(|(clients, _)| HotspotView { clients }),
             alert: self.alert.as_ref(),
             now,
         };
@@ -1974,18 +2107,23 @@ impl App {
         if !self.config.media.visualizer {
             layout.retain(|n| n.key != Key::of("bars"));
         }
-        let delay = self.appear_delay.take().unwrap_or(0.0);
-        let replace = std::mem::take(&mut self.replace_content);
-        self.scene
-            .sync(layout, self.morph, delay, replace, now, &self.motion);
+        let transition = Transition {
+            area: target.area(),
+            live: self.shape.live_area(now),
+            morph: self.morph,
+            appear_delay: self.appear_delay.take().unwrap_or(0.0),
+            replace: std::mem::take(&mut self.replace_content),
+        };
+        self.scene.sync(layout, transition, now, &self.motion);
     }
 
     pub fn geometry(&self, now: f64) -> ShapeGeometry {
         self.shape.geometry(now)
     }
 
+    /// Node yang digambar: isi yang muncul/keluar menempel ke tepi bentuk yang sedang bergerak.
     pub fn placed(&self, now: f64) -> Vec<Placed<'_>> {
-        self.scene.placed(now)
+        self.scene.placed_in(now, &self.shape.live_area(now))
     }
 
     pub fn fully_hidden(&self, now: f64) -> bool {
@@ -3083,5 +3221,123 @@ mod choreography_tests {
             Presentation::Idle,
             Presentation::Compact(ActivityKind::Media)
         ));
+    }
+}
+
+#[cfg(test)]
+mod quick_tests {
+    use super::*;
+
+    fn alert_kind(app: &App) -> Option<AlertKind> {
+        app.alert.as_ref().map(|a| a.kind.clone())
+    }
+
+    #[test]
+    fn first_values_are_baselines_and_changes_alert() {
+        let mut app = App::new(Motion::default());
+        app.on_quick(QuickEvent::Airplane(false), 0.0);
+        app.on_quick(QuickEvent::NightLight(false), 0.0);
+        app.on_quick(QuickEvent::PowerMode(EffectiveMode::Balanced), 0.0);
+        assert_eq!(alert_kind(&app), None, "nilai awal hanya acuan");
+        app.on_quick(QuickEvent::NightLight(true), 1.0);
+        assert_eq!(alert_kind(&app), Some(AlertKind::NightLight { on: true }));
+        app.on_quick(QuickEvent::PowerMode(EffectiveMode::Performance), 5.0);
+        assert_eq!(
+            alert_kind(&app),
+            Some(AlertKind::PowerMode {
+                mode: PowerMode::Performance
+            })
+        );
+    }
+
+    #[test]
+    fn airplane_mode_swallows_the_radio_and_network_alerts_it_causes() {
+        let mut app = App::new(Motion::default());
+        app.on_quick(QuickEvent::Airplane(false), 0.0);
+        app.on_quick(QuickEvent::Bluetooth(true), 0.0);
+        app.on_quick(QuickEvent::Wifi(true), 0.0);
+        app.on_quick(QuickEvent::Airplane(true), 10.0);
+        app.on_quick(QuickEvent::Wifi(false), 10.3);
+        app.on_quick(QuickEvent::Bluetooth(false), 10.4);
+        app.on_system(
+            SystemEvent::Network {
+                connected: false,
+                wifi: true,
+                name: String::new(),
+            },
+            11.0,
+        );
+        assert_eq!(alert_kind(&app), Some(AlertKind::Airplane { on: true }));
+        // Lama setelahnya, menyalakan Bluetooth sendiri tetap memunculkan alert.
+        app.on_quick(QuickEvent::Bluetooth(true), 30.0);
+        assert_eq!(
+            alert_kind(&app),
+            Some(AlertKind::Radio {
+                kind: RadioKind::Bluetooth,
+                on: true
+            })
+        );
+    }
+
+    #[test]
+    fn energy_saver_and_game_mode_do_not_show_power_mode() {
+        let mut app = App::new(Motion::default());
+        app.on_quick(QuickEvent::PowerMode(EffectiveMode::Balanced), 0.0);
+        app.on_quick(QuickEvent::PowerMode(EffectiveMode::Saver), 1.0);
+        app.on_quick(QuickEvent::PowerMode(EffectiveMode::Balanced), 2.0);
+        app.on_quick(QuickEvent::PowerMode(EffectiveMode::Other), 3.0);
+        assert_eq!(alert_kind(&app), None);
+    }
+
+    #[test]
+    fn hotspot_is_a_low_priority_activity_with_device_count() {
+        let mut app = App::new(Motion::default());
+        app.on_quick(
+            QuickEvent::Hotspot {
+                on: false,
+                clients: 0,
+            },
+            0.0,
+        );
+        app.tick(0.5);
+        assert_eq!(app.presentation(), Presentation::Idle);
+        app.on_quick(QuickEvent::Hotspot { on: true, clients: 1 }, 1.0);
+        app.tick(1.5);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Hotspot));
+        // Musik diputar: musik jadi utama, hotspot jadi lingkaran kecil.
+        app.on_media(Some(tests::media(PlaybackStatus::Playing)), 2.0);
+        app.tick(2.5);
+        assert_eq!(
+            app.presentation(),
+            Presentation::Split {
+                primary: ActivityKind::Media,
+                secondary: ActivityKind::Hotspot
+            }
+        );
+        app.on_quick(
+            QuickEvent::Hotspot {
+                on: false,
+                clients: 0,
+            },
+            3.0,
+        );
+        app.tick(3.5);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+    }
+
+    #[test]
+    fn full_battery_alert_while_charging() {
+        let mut app = App::new(Motion::default());
+        let status = |percent| PowerStatus {
+            battery: true,
+            ac: true,
+            percent: Some(percent),
+            saver: false,
+        };
+        app.on_power(status(98), 0.0);
+        app.on_power(status(99), 10.0);
+        assert_eq!(alert_kind(&app), None);
+        app.on_power(status(100), 20.0);
+        assert_eq!(alert_kind(&app), Some(AlertKind::BatteryFull));
     }
 }

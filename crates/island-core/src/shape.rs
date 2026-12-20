@@ -3,6 +3,7 @@
 
 use island_anim::{Animated, Spring};
 
+use crate::scene::Area;
 use crate::{ActivityKind, AlertSize, Motion, Presentation, Rect};
 
 pub const CANVAS_W: f32 = 480.0;
@@ -21,6 +22,9 @@ pub const BUBBLE_D: f32 = 37.0;
 pub const BUBBLE_GAP: f32 = 8.0;
 const SPLIT_PILL_W: f32 = 210.0;
 const MAX_RADIUS: f32 = 40.0;
+/// Tinggi tambahan per pt/dtk kecepatan lebar, dan batasnya (lihat `geometry`).
+const BULGE_PER_SPEED: f32 = 0.0026;
+const BULGE_MAX: f32 = 1.8;
 const GOOEY: f32 = 14.0;
 const HOVER_SCALE: f32 = 1.035;
 const PRESS_SCALE: f32 = 0.965;
@@ -33,6 +37,8 @@ fn compact_width(kind: ActivityKind) -> f32 {
         ActivityKind::Stopwatch => 250.0,
         ActivityKind::Timer => 250.0,
         ActivityKind::Shelf => 210.0,
+        // iPhone: Personal Hotspot 199 pt.
+        ActivityKind::Hotspot => 200.0,
         ActivityKind::External { .. } => 250.0,
     }
 }
@@ -54,6 +60,7 @@ fn expanded_size(kind: ActivityKind) -> (f32, f32) {
         ActivityKind::Stopwatch => (EXPANDED_W, 80.0),
         ActivityKind::Timer => (EXPANDED_W, 80.0),
         ActivityKind::Shelf => (EXPANDED_W, 160.0),
+        ActivityKind::Hotspot => (EXPANDED_W, 96.0),
         ActivityKind::External { buttons: true, .. } => (EXPANDED_W, 160.0),
         ActivityKind::External { buttons: false, .. } => (EXPANDED_W, 124.0),
     }
@@ -150,6 +157,14 @@ impl ShapeTarget {
     pub fn bounds(&self) -> Rect {
         let p = self.pill_rect();
         self.bubble_rect().map_or(p, |b| p.union(&b))
+    }
+
+    /// Area tata letak bentuk akhir.
+    pub fn area(&self) -> Area {
+        Area {
+            pill: self.pill_rect(),
+            bubble: self.bubble_rect(),
+        }
     }
 }
 
@@ -337,10 +352,31 @@ impl ShapeAnim {
         !self.target.visible && !self.opacity.is_animating(now)
     }
 
+    /// Bentuk saat ini tanpa skala hover/tekan dan tanpa geseran swipe (keduanya diterapkan
+    /// renderer ke konten): acuan untuk menempelkan konten ke tepi bentuk.
+    pub fn live_area(&self, now: f64) -> Area {
+        let w = self.w.value(now).max(1.0);
+        let h = self.h.value(now).max(1.0);
+        let p = self.split.value(now);
+        let cx = CANVAS_W / 2.0 - p.clamp(0.0, 1.2) * (BUBBLE_GAP + BUBBLE_D) / 2.0;
+        let pill = Rect::new(cx - w / 2.0, TOP, w, h);
+        let bubble = (p > 0.001).then(|| {
+            let r = BUBBLE_D / 2.0;
+            let bx = cx + w / 2.0 - r + p * (BUBBLE_GAP + 2.0 * r);
+            Rect::new(bx - r, TOP, 2.0 * r, 2.0 * r)
+        });
+        Area { pill, bubble }
+    }
+
     pub fn geometry(&self, now: f64) -> ShapeGeometry {
         let scale = self.hover.value(now) * self.press.value(now) * self.vis_scale.value(now);
         let w = self.w.value(now).max(1.0) * scale;
-        let h = self.h.value(now).max(1.0) * scale;
+        // "Bulge" cair: saat pil melebar/menyempit cepat, tingginya sedikit menggembung (sebanding
+        // kecepatan, maks. 1,8 pt) lalu kembali tepat saat diam. Hanya untuk pil, bukan kartu.
+        let base_h = self.h.value(now).max(1.0);
+        let pill = 1.0 - ((base_h - BAR_H) / 30.0).clamp(0.0, 1.0);
+        let bulge = (self.w.velocity(now).abs() * BULGE_PER_SPEED).min(BULGE_MAX) * pill;
+        let h = (base_h + bulge) * scale;
         let p = self.split.value(now);
 
         let hw = w / 2.0;
@@ -444,6 +480,27 @@ mod tests {
 #[cfg(test)]
 mod iphone_fidelity {
     use super::*;
+
+    #[test]
+    fn pill_bulges_slightly_while_moving_fast_and_settles_exactly() {
+        let motion = Motion::default();
+        let idle = ShapeTarget::for_presentation(Presentation::Idle);
+        let mut anim = ShapeAnim::new(idle);
+        anim.retarget(ShapeTarget { w: 328.0, ..idle }, 0.0, &motion);
+        let peak = (1..60)
+            .map(|i| anim.geometry(i as f64 * 0.01).hh * 2.0)
+            .fold(0.0f32, f32::max);
+        assert!(peak > 37.5 && peak <= 37.0 + BULGE_MAX + 0.01, "puncak {peak}");
+        assert!(
+            (anim.geometry(5.0).hh * 2.0 - 37.0).abs() < 1e-3,
+            "diam: tinggi kembali persis"
+        );
+        // Kartu tidak menggembung.
+        let card = ShapeTarget::for_presentation(Presentation::Expanded(ActivityKind::Media));
+        let mut c = ShapeAnim::new(card);
+        c.retarget(ShapeTarget { w: 200.0, ..card }, 0.0, &motion);
+        assert!((c.geometry(0.1).hh * 2.0 - card.h).abs() < 1e-3);
+    }
 
     /// Titik hasil ukur Dynamic Island iPhone 14 Pro (rekaman 60 fps, adegan Personal Hotspot):
     /// diam 126 pt → compact 199,1 pt. (detik sejak mulai, lebar pt)

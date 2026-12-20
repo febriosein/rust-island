@@ -41,6 +41,14 @@ energy_saver = true
 network = true
 unlock = true
 key_lock = true
+airplane = true
+# Bluetooth / Wi-Fi dinyalakan atau dimatikan.
+radios = true
+night_light = true
+# Hemat daya / seimbang / performa (Pengaturan → Sistem → Daya).
+power_mode = true
+# Hotspot seluler tampil di island selama menyala (seperti Personal Hotspot iPhone).
+hotspot = true
 
 [notifications]
 # Banner untuk notifikasi Windows baru.

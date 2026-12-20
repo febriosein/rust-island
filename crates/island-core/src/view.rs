@@ -10,8 +10,8 @@ use crate::color::vivid_tint;
 use crate::i18n;
 use crate::shape::INDICATOR_W;
 use crate::{
-    ActivityKind, Alert, AlertKind, Color, LockKey, MediaSnapshot, Presentation, PrivacyKind, Rect,
-    ShapeTarget, format,
+    ActivityKind, Alert, AlertKind, Color, LockKey, MediaSnapshot, PowerMode, Presentation, PrivacyKind,
+    RadioKind, Rect, ShapeTarget, format,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,6 +89,14 @@ pub enum Glyph {
     Dot,
     Check,
     Warning,
+    Airplane,
+    Bluetooth,
+    /// Matahari terbenam (lampu malam).
+    NightLight,
+    /// Pengukur (mode daya).
+    Gauge,
+    /// Dua cincin bertaut (hotspot seluler, seperti iPhone).
+    Hotspot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +114,8 @@ pub enum Action {
     OpenNotification,
     /// Tolak panggilan / tutup banner tanpa membuka app.
     DismissNotification,
+    /// Buka pengaturan hotspot seluler Windows.
+    OpenHotspotSettings,
     ShelfShare,
     ShelfClear,
     /// Klik / seret file ke-n di shelf.
@@ -161,6 +171,10 @@ pub enum Content {
     Pill {
         color: Color,
     },
+    /// Avatar inisial gaya kontak iOS: lingkaran abu-abu bergradasi dengan inisial putih.
+    Monogram {
+        initials: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +225,12 @@ pub struct StopwatchView {
     pub running: bool,
 }
 
+/// Hotspot seluler untuk tampilan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotspotView {
+    pub clients: u32,
+}
+
 pub struct ViewModel<'a> {
     pub media: Option<&'a MediaSnapshot>,
     pub now_unix: f64,
@@ -223,6 +243,8 @@ pub struct ViewModel<'a> {
     pub privacy: Option<PrivacyKind>,
     /// Aktivitas dari API (app/skrip lain).
     pub externals: &'a [ExternalView],
+    /// Hotspot seluler yang sedang menyala.
+    pub hotspot: Option<HotspotView>,
     pub alert: Option<&'a Alert>,
     /// Jam aplikasi (untuk animasi bertahap, mis. gembok membuka).
     pub now: f64,
@@ -291,6 +313,9 @@ fn build_shape(p: Presentation, pill: Rect, target: &ShapeTarget, vm: &ViewModel
 }
 
 fn compact(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
+    if kind == ActivityKind::Hotspot {
+        return vm.hotspot.map_or_else(Vec::new, |h| hotspot_compact(h, r));
+    }
     if let ActivityKind::External { handle, .. } = kind {
         return vm
             .external(handle)
@@ -354,6 +379,17 @@ fn minimal(kind: ActivityKind, b: Rect, vm: &ViewModel) -> Vec<Node> {
             )
         });
     }
+    if kind == ActivityKind::Hotspot {
+        return vec![Node::new(
+            Key::of("hotspot-icon"),
+            Rect::new(b.x + 8.0, b.y + 8.0, b.w - 16.0, b.h - 16.0),
+            Content::Glyph {
+                glyph: Glyph::Hotspot,
+                color: Color::GREEN,
+                background: None,
+            },
+        )];
+    }
     if kind == ActivityKind::Shelf {
         return vec![Node::new(
             Key::of("shelf-icon"),
@@ -396,6 +432,9 @@ fn minimal(kind: ActivityKind, b: Rect, vm: &ViewModel) -> Vec<Node> {
 }
 
 fn expanded(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
+    if kind == ActivityKind::Hotspot {
+        return vm.hotspot.map_or_else(Vec::new, |h| hotspot_expanded(h, r));
+    }
     if let ActivityKind::External { handle, .. } = kind {
         return vm
             .external(handle)
@@ -656,6 +695,22 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
         )
     };
     let percent = |v: f32| format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as i32);
+    // Sakelar gaya iPhone (seperti Focus): ikon berwarna di kiri, nama putih, status di kanan
+    // berwarna sama saat aktif (abu-abu saat mati).
+    let toggle = |glyph: Glyph, accent: Color, title: &str, on: bool| {
+        let color = if on { accent } else { Color::DIM };
+        let status = capitalized(if on { i18n::s().on } else { i18n::s().off });
+        vec![
+            icon(glyph, color),
+            label(
+                &|| Key::of(("alert-label", title)),
+                title.to_string(),
+                Color::WHITE,
+                r.right() - pad - 64.0 - 8.0,
+            ),
+            trailing("alert-status", status, color, 64.0),
+        ]
+    };
     let level_bar = |value: f32| {
         Node::new(
             Key::of("alert-level"),
@@ -952,6 +1007,47 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
                 r.right() - pad,
             ),
         ],
+        AlertKind::Airplane { on } => toggle(Glyph::Airplane, Color::ORANGE, i18n::s().airplane, *on),
+        AlertKind::Radio { kind, on } => match kind {
+            RadioKind::Bluetooth => toggle(Glyph::Bluetooth, Color::BLUE, i18n::s().bluetooth, *on),
+            RadioKind::Wifi => toggle(
+                if *on { Glyph::Wifi } else { Glyph::WifiOff },
+                Color::BLUE,
+                i18n::s().wifi,
+                *on,
+            ),
+        },
+        AlertKind::NightLight { on } => toggle(Glyph::NightLight, Color::ORANGE, i18n::s().night_light, *on),
+        AlertKind::PowerMode { mode } => {
+            let (glyph, color, name) = match mode {
+                PowerMode::Efficiency => (Glyph::Leaf, Color::GREEN, i18n::s().power_efficiency),
+                PowerMode::Balanced => (Glyph::Gauge, Color::WHITE, i18n::s().power_balanced),
+                PowerMode::Performance => (Glyph::Gauge, Color::ORANGE, i18n::s().power_performance),
+            };
+            vec![
+                icon(glyph, color),
+                label(
+                    &|| Key::of("alert-power-mode"),
+                    i18n::s().power_mode.into(),
+                    Color::WHITE,
+                    r.right() - pad - 120.0 - 8.0,
+                ),
+                trailing("alert-status", name.into(), color, 120.0),
+            ]
+        }
+        // Seperti "Charging" iPhone: teks putih di kiri, 100% + baterai penuh hijau di kanan.
+        AlertKind::BatteryFull => vec![
+            text(
+                "alert-label",
+                Rect::new(r.x + pad + 4.0, r.y, r.w - 2.0 * pad - 4.0 - 84.0, r.h),
+                i18n::s().battery_full.into(),
+                TextStyle::Label,
+                Color::WHITE,
+                Align::Leading,
+            ),
+            battery(1.0, Color::GREEN),
+            battery_text("100%".into(), Color::GREEN),
+        ],
         // iPhone: bulan berwarna di kiri, status singkat ("On") berwarna sama di kanan.
         AlertKind::Focus { active } => {
             let (color, s) = if *active {
@@ -1041,6 +1137,28 @@ fn timer_expanded(t: TimerView, r: Rect) -> Vec<Node> {
     )
 }
 
+/// Huruf pertama kapital ("aktif" → "Aktif").
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// Inisial kontak gaya iOS: huruf pertama kata pertama & terakhir ("Andi Nugroho" → "AN").
+/// `None` bila nama tidak berisi huruf (mis. nomor telepon).
+pub fn initials(name: &str) -> Option<String> {
+    let words: Vec<char> = name
+        .split_whitespace()
+        .filter_map(|w| w.chars().find(|c| c.is_alphabetic()))
+        .collect();
+    let first = *words.first()?;
+    let mut s: String = first.to_uppercase().collect();
+    if words.len() > 1 {
+        s.extend(words[words.len() - 1].to_uppercase());
+    }
+    Some(s)
+}
+
 fn notification_nodes(
     r: Rect,
     id: u32,
@@ -1060,10 +1178,14 @@ fn notification_nodes(
         nodes.push(Node::new(
             Key::of(("notif-icon", id)),
             art,
-            Content::Glyph {
-                glyph: Glyph::Phone,
-                color: Color::GREEN,
-                background: Some(Color::GREEN.with_alpha(0.2)),
+            // Seperti iOS: avatar inisial penelepon; nomor tanpa nama → ikon telepon.
+            match initials(title) {
+                Some(initials) => Content::Monogram { initials },
+                None => Content::Glyph {
+                    glyph: Glyph::Phone,
+                    color: Color::GREEN,
+                    background: Some(Color::GREEN.with_alpha(0.2)),
+                },
             },
         ));
         // Tombol iPhone: tolak (merah) lalu angkat (hijau), 50 pt, jarak 11 pt.
@@ -1161,6 +1283,75 @@ fn notification_nodes(
     // Seluruh banner bisa diklik untuk membuka app.
     for n in &mut nodes {
         n.action = Some(Action::OpenNotification);
+    }
+    nodes
+}
+
+/// Hotspot seluler (seperti Personal Hotspot iPhone): cincin hijau di kiri, jumlah perangkat di
+/// kanan.
+fn hotspot_compact(h: HotspotView, r: Rect) -> Vec<Node> {
+    let mut nodes = vec![Node::new(
+        Key::of("hotspot-icon"),
+        Rect::new(r.x + 10.0, r.center_y() - 11.0, 22.0, 22.0),
+        Content::Glyph {
+            glyph: Glyph::Hotspot,
+            color: Color::GREEN,
+            background: None,
+        },
+    )];
+    if h.clients > 0 {
+        nodes.push(text(
+            "hotspot-count",
+            Rect::new(r.right() - 16.0 - 40.0, r.y, 40.0, r.h),
+            h.clients.to_string(),
+            TextStyle::Counter,
+            Color::GREEN,
+            Align::Trailing,
+        ));
+    }
+    nodes
+}
+
+/// Kartu hotspot: ikon dalam lingkaran hijau, nama, dan jumlah perangkat. Ketuk = buka
+/// pengaturan hotspot Windows.
+fn hotspot_expanded(h: HotspotView, r: Rect) -> Vec<Node> {
+    let pad = 21.0;
+    let icon = Rect::new(r.x + pad, r.center_y() - 26.0, 52.0, 52.0);
+    let x = icon.right() + 14.0;
+    let w = r.right() - pad - x;
+    let mut nodes = vec![
+        Node::new(
+            Key::of("hotspot-icon"),
+            icon,
+            Content::Glyph {
+                glyph: Glyph::Hotspot,
+                color: Color::GREEN,
+                background: Some(Color::GREEN.with_alpha(0.18)),
+            },
+        ),
+        text(
+            "hotspot-title",
+            Rect::new(x, r.center_y() - 22.0, w, 22.0),
+            i18n::s().hotspot.into(),
+            TextStyle::Title,
+            Color::WHITE,
+            Align::Leading,
+        ),
+        text(
+            "hotspot-sub",
+            Rect::new(x, r.center_y() + 1.0, w, 22.0),
+            if h.clients > 0 {
+                i18n::devices_connected(h.clients)
+            } else {
+                i18n::s().hotspot_idle.into()
+            },
+            TextStyle::Subtitle,
+            Color::DIM,
+            Align::Leading,
+        ),
+    ];
+    for n in &mut nodes {
+        n.action = Some(Action::OpenHotspotSettings);
     }
     nodes
 }
@@ -1670,6 +1861,7 @@ mod tests {
             shelf: None,
             privacy: None,
             externals: &[],
+            hotspot: None,
             alert: None,
             now: 0.0,
         }
@@ -1809,6 +2001,24 @@ mod alert_tests {
                 key: LockKey::Caps,
                 on: true,
             },
+            AlertKind::Airplane { on: true },
+            AlertKind::Airplane { on: false },
+            AlertKind::Radio {
+                kind: RadioKind::Bluetooth,
+                on: true,
+            },
+            AlertKind::Radio {
+                kind: RadioKind::Wifi,
+                on: false,
+            },
+            AlertKind::NightLight { on: true },
+            AlertKind::PowerMode {
+                mode: PowerMode::Performance,
+            },
+            AlertKind::PowerMode {
+                mode: PowerMode::Efficiency,
+            },
+            AlertKind::BatteryFull,
         ]
     }
 
@@ -1827,6 +2037,7 @@ mod alert_tests {
                 shelf: None,
                 privacy: None,
                 externals: &[],
+                hotspot: None,
                 alert: Some(&alert),
                 now: 1.0,
             };
@@ -1859,6 +2070,7 @@ mod alert_tests {
                 shelf: None,
                 privacy: None,
                 externals: &[],
+                hotspot: None,
                 alert: Some(&alert),
                 now,
             };
@@ -1886,6 +2098,7 @@ mod alert_tests {
                 shelf: None,
                 privacy: None,
                 externals: &[],
+                hotspot: None,
                 alert: Some(&alert),
                 now: 0.0,
             };
@@ -1910,6 +2123,7 @@ mod timer_tests {
             shelf: None,
             privacy: None,
             externals: &[],
+            hotspot: None,
             alert: None,
             now: 0.0,
         }
@@ -1994,6 +2208,7 @@ mod phase5_tests {
             shelf: None,
             privacy: None,
             externals: &[],
+            hotspot: None,
             alert: None,
             now: 1.0,
         }
@@ -2099,6 +2314,47 @@ mod phase5_tests {
 
     fn overlaps(a: Rect, b: Rect) -> bool {
         a.x < b.right() - 0.5 && b.x < a.right() - 0.5 && a.y < b.bottom() - 0.5 && b.y < a.bottom() - 0.5
+    }
+
+    #[test]
+    fn caller_initials_like_ios_contacts() {
+        assert_eq!(initials("Andi"), Some("A".into()));
+        assert_eq!(initials("andi nugroho"), Some("AN".into()));
+        assert_eq!(initials("Budi Santoso Putra"), Some("BP".into()));
+        assert_eq!(initials("+62 812-3456-789"), None);
+        assert_eq!(initials(""), None);
+    }
+
+    #[test]
+    fn hotspot_views_fit_and_open_settings() {
+        let mut vm = base();
+        vm.hotspot = Some(HotspotView { clients: 2 });
+        for p in [
+            Presentation::Compact(ActivityKind::Hotspot),
+            Presentation::Expanded(ActivityKind::Hotspot),
+            Presentation::Split {
+                primary: ActivityKind::Media,
+                secondary: ActivityKind::Hotspot,
+            },
+        ] {
+            fits(p, &vm);
+        }
+        let p = Presentation::Expanded(ActivityKind::Hotspot);
+        let nodes = build(p, &ShapeTarget::for_presentation(p), &vm);
+        assert!(
+            nodes
+                .iter()
+                .all(|n| n.action == Some(Action::OpenHotspotSettings))
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|n| matches!(&n.content, Content::Text { text, .. } if text.contains('2')))
+        );
+        // Tanpa perangkat: compact hanya ikon, tanpa angka.
+        vm.hotspot = Some(HotspotView { clients: 0 });
+        let c = Presentation::Compact(ActivityKind::Hotspot);
+        assert_eq!(build(c, &ShapeTarget::for_presentation(c), &vm).len(), 1);
     }
 
     #[test]
@@ -2239,6 +2495,7 @@ mod phase7_tests {
             shelf: None,
             privacy: None,
             externals,
+            hotspot: None,
             alert: None,
             now: 0.0,
         }

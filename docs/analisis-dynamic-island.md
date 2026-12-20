@@ -97,16 +97,17 @@ dari jarak 73 pt. Hal ini dikunci oleh test `iphone_fidelity` di `island-core/sr
 1. **Bentuk dulu, isi menyusul.** Saat island melebar dari diam, isi baru muncul ketika bentuk sudah
    ±80% (Focus: bentuk mulai 1:00.04, isi tajam 1:00.48). Isi muncul dari **buram + transparan +
    sedikit kecil** menjadi tajam dalam ±0,15 dtk.
-   → `CONTENT_LAG` 0,24 dtk dari diam; muncul dengan spring `APPEAR` 0,30.
+   → `CONTENT_LAG` 0,24 dtk dari diam; muncul dengan spring `APPEAR` 0,30. *(ADR 0015: kini 0,14 dtk,
+   karena isi menempel ke tepi bentuk sehingga bisa muncul lebih awal tanpa melompat.)*
 2. **Dibuka dengan tekan:** isi langsung tampil di posisi akhirnya dalam keadaan buram, lalu menajam
    bersamaan dengan bentuk yang melebar sangat cepat. → jeda isi 0,02 dtk.
 3. **Ganti aktivitas lewat ukuran diam.** iPhone tidak memorf langsung dari satu isi ke isi lain
    (Ring → Silent, daya, panggilan). Pil mengecil hampir ke ukuran diam, lalu melebar lagi dengan
    spring island.
-   → `SWAP_OUT` ke 126×37, tahan `SWAP_HOLD` 0,24 dtk, lalu `RESIZE` ke ukuran baru. Isi lama keluar
-   semua (walau key-nya sama) dan isi baru muncul setelah pil mulai melebar. Alert sejenis yang terus
-   diperbarui (volume) **tidak** memicu ini; aktivitas kedua yang masuk di samping aktivitas yang
-   sama (split) juga tidak.
+   → `SWAP_OUT` ke 126×37, tahan `SWAP_HOLD` 0,24 dtk *(ADR 0015: 0,20 dtk)*, lalu `RESIZE` ke
+   ukuran baru. Isi lama keluar semua (walau key-nya sama) dan isi baru muncul setelah pil mulai
+   melebar. Alert sejenis yang terus diperbarui (volume) **tidak** memicu ini; aktivitas kedua yang
+   masuk di samping aktivitas yang sama (split) juga tidak.
 4. **Menutup:** isi memudar, memburam, dan mengecil bersama bentuk. Kartu tetap bersudut bulat sampai
    menjadi kapsul.
 5. **Musik mulai ("menyerap").** Artwork app terbang ke island, island membengkak vertikal 37 → 51 pt

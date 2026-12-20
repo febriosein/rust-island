@@ -39,9 +39,11 @@ Pengaturan milik yang pertama.
 | `Ctrl+Alt+Q` | Keluar |
 
 Island juga muncul sendiri sebentar saat volume, brightness, mikrofon, headset, charger,
-baterai, Wi-Fi, Caps Lock berubah, saat Windows dibuka dari layar kunci, saat ada notifikasi
-atau panggilan masuk, dan saat kamera/mikrofon/perekam layar mulai dipakai (titik hijau, oranye,
-atau merah di pil). Saat ada game atau video layar penuh, island bersembunyi.
+baterai, Wi-Fi, Bluetooth, mode pesawat, lampu malam, mode daya, atau Caps Lock berubah, saat
+Windows dibuka dari layar kunci, saat ada notifikasi atau panggilan masuk, dan saat
+kamera/mikrofon/perekam layar mulai dipakai (titik hijau, oranye, atau merah di pil). Selama
+hotspot seluler menyala, cincin hijau dan jumlah perangkat tampil di island. Saat ada game atau
+video layar penuh, island bersembunyi.
 
 ## Pengaturan
 

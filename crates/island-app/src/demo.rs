@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use island_core::{ActivityKind, AlertKind, Artwork, LockKey, MediaSnapshot, PlaybackStatus};
+use island_core::{
+    ActivityKind, AlertKind, Artwork, LockKey, MediaSnapshot, PlaybackStatus, PowerMode, RadioKind,
+};
+use island_providers::quick::QuickEvent;
 
 use crate::app::App;
 use crate::window::Button;
@@ -34,6 +37,8 @@ pub enum Step {
     DropHover(bool),
     DropFiles,
     ClearShelf,
+    // Pengaturan cepat: hotspot seluler (jumlah perangkat).
+    Hotspot(Option<u32>),
     Quit,
 }
 
@@ -49,6 +54,11 @@ pub enum Hud {
     Mic(bool),
     Headphones,
     LowBattery(u8),
+    Airplane(bool),
+    Bluetooth(bool),
+    NightLight(bool),
+    PowerMode(PowerMode),
+    BatteryFull,
 }
 
 pub const SCRIPT: &[(f64, Step)] = &[
@@ -131,7 +141,20 @@ pub const SCRIPT: &[(f64, Step)] = &[
     (81.6, Step::Expand(ActivityKind::Shelf)),
     (83.6, Step::Collapse),
     (84.6, Step::ClearShelf),
-    (86.0, Step::Quit),
+    // Pengaturan cepat & daya.
+    (86.0, Step::Hud(Hud::Airplane(true))),
+    (89.0, Step::Hud(Hud::Airplane(false))),
+    (92.0, Step::Hud(Hud::Bluetooth(true))),
+    (95.0, Step::Hud(Hud::NightLight(true))),
+    (98.0, Step::Hud(Hud::PowerMode(PowerMode::Performance))),
+    (101.0, Step::Hud(Hud::BatteryFull)),
+    (104.0, Step::Hotspot(Some(0))),
+    (106.0, Step::Hotspot(Some(1))),
+    (108.0, Step::Hotspot(Some(2))),
+    (109.5, Step::Expand(ActivityKind::Hotspot)),
+    (112.0, Step::Collapse),
+    (113.5, Step::Hotspot(None)),
+    (115.5, Step::Quit),
 ];
 
 fn artwork(track: u32) -> Artwork {
@@ -232,6 +255,14 @@ pub fn apply(
                     headphones: true,
                 },
                 Hud::LowBattery(p) => AlertKind::LowBattery { percent: p },
+                Hud::Airplane(on) => AlertKind::Airplane { on },
+                Hud::Bluetooth(on) => AlertKind::Radio {
+                    kind: RadioKind::Bluetooth,
+                    on,
+                },
+                Hud::NightLight(on) => AlertKind::NightLight { on },
+                Hud::PowerMode(mode) => AlertKind::PowerMode { mode },
+                Hud::BatteryFull => AlertKind::BatteryFull,
             };
             app.show_alert(kind, now);
         }
@@ -295,6 +326,13 @@ pub fn apply(
             app.add_files(crate::shelf_files(paths), now);
         }
         Step::ClearShelf => app.clear_shelf(now),
+        Step::Hotspot(clients) => app.on_quick(
+            QuickEvent::Hotspot {
+                on: clients.is_some(),
+                clients: clients.unwrap_or(0),
+            },
+            now,
+        ),
         Step::Quit => return false,
     }
     true

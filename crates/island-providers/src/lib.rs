@@ -9,6 +9,7 @@ pub mod focus;
 pub mod media;
 pub mod notifications;
 pub mod privacy;
+pub mod quick;
 pub mod system;
 
 /// Detik sejak epoch Unix (jam dinding), dipakai untuk ekstrapolasi posisi lagu.

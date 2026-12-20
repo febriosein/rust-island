@@ -29,6 +29,7 @@ use island_providers::focus::FocusProvider;
 use island_providers::media::MediaProvider;
 use island_providers::notifications::{NotificationEvent, NotificationProvider};
 use island_providers::privacy::{PrivacyProvider, PrivacyState};
+use island_providers::quick::{QuickEvent, QuickProvider};
 use island_providers::system::{SystemCommand, SystemEvent, SystemProvider};
 use island_providers::{apps, files, unix_now};
 use windows::Win32::Foundation::{
@@ -395,6 +396,13 @@ fn main() -> Result<()> {
             wake_ui(wake);
         })
     });
+    let (quick_tx, quick_rx) = mpsc::channel::<QuickEvent>();
+    let _quick = (!args.demo).then(|| {
+        QuickProvider::spawn(move |e| {
+            let _ = quick_tx.send(e);
+            wake_ui(wake);
+        })
+    });
     let (thumb_tx, thumb_rx) = mpsc::channel::<(u64, Artwork)>();
     let _ = THUMBNAILS.set((thumb_tx, wake));
     stage("provider");
@@ -523,6 +531,9 @@ fn main() -> Result<()> {
         while let Ok(on) = focus_rx.try_recv() {
             app.on_focus(on, now);
         }
+        while let Ok(event) = quick_rx.try_recv() {
+            app.on_quick(event, now);
+        }
         while let Ok((id, art)) = thumb_rx.try_recv() {
             app.set_shelf_icon(id, art);
         }
@@ -603,6 +614,7 @@ fn main() -> Result<()> {
                 }
                 Effect::OpenSource(app_id) => apps::activate(&app_id),
                 Effect::OpenFile(path) => files::open(&path),
+                Effect::OpenUri(uri) => island_providers::apps::open_uri(uri),
                 Effect::DragOut(paths) => {
                     if let Some(s) = &shelf
                         && let Err(e) = s.drag_out(&paths)

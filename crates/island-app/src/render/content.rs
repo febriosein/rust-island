@@ -76,7 +76,10 @@ fn v(x: f32, y: f32) -> Vector2 {
     Vector2 { x, y }
 }
 
-const TEXT_OPTIONS: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+/// Teks tidak di-snap ke piksel (NO_SNAP): isi yang bergerak/bergulir meluncur mulus subpiksel,
+/// tidak bergetar per piksel.
+const TEXT_OPTIONS: D2D1_DRAW_TEXT_OPTIONS =
+    D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0 | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP.0);
 
 /// Inter (SIL OFL 1.1, lihat `assets/fonts/LICENSE-Inter.txt`): padanan legal SF Pro yang
 /// dipakai iPhone. Di-embed ke exe agar tidak bergantung pada font yang terpasang.
@@ -552,6 +555,68 @@ impl ContentCache {
                             TEXT_OPTIONS,
                         );
                         d2d.PopAxisAlignedClip();
+                    } else if let Some(roll) = p
+                        .roll
+                        .as_ref()
+                        .filter(|r| !r.chars.is_empty() && r.chars.len() == text.encode_utf16().count())
+                    {
+                        // Angka bergulir: tiap kolom karakter dipotong terpisah. Kolom yang bergulir
+                        // menampilkan karakter lama (keluar) dan baru (masuk) yang bergeser vertikal
+                        // sambil memudar, seperti odometer; kolom lain digambar biasa.
+                        let (old, _, _) = self.layout(&roll.old, *style, frame.w, *align, false)?;
+                        let base = self.tone(*color);
+                        let n = roll.chars.len();
+                        let mut cols = Vec::with_capacity(n);
+                        for i in 0..n {
+                            let (mut px, mut py) = (0.0f32, 0.0f32);
+                            let mut m = DWRITE_HIT_TEST_METRICS::default();
+                            layout.HitTestTextPosition(i as u32, false, &mut px, &mut py, &mut m)?;
+                            cols.push(frame.x + px);
+                        }
+                        let lift = th * 0.72;
+                        let (top, bottom) = (y - th * 0.1, y + th * 1.1);
+                        let mut i = 0;
+                        while i < n {
+                            let (progress, dir) = roll.chars[i];
+                            let mut j = i + 1;
+                            if dir == 0 {
+                                while j < n && roll.chars[j].1 == 0 {
+                                    j += 1;
+                                }
+                            }
+                            let left = if i == 0 { frame.x - 8.0 } else { cols[i] };
+                            let right = if j == n { frame.right() + 8.0 } else { cols[j] };
+                            let clip = D2D_RECT_F {
+                                left,
+                                top,
+                                right,
+                                bottom,
+                            };
+                            d2d.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                            if dir == 0 {
+                                self.brush.SetColor(&d2c(base));
+                                d2d.DrawTextLayout(v(frame.x, y), &layout, &self.brush, TEXT_OPTIONS);
+                            } else {
+                                let d = dir as f32;
+                                self.brush
+                                    .SetColor(&d2c(base.with_alpha(base.a * (1.0 - progress))));
+                                d2d.DrawTextLayout(
+                                    v(frame.x, y - d * progress * lift),
+                                    &old,
+                                    &self.brush,
+                                    TEXT_OPTIONS,
+                                );
+                                self.brush.SetColor(&d2c(base.with_alpha(base.a * progress)));
+                                d2d.DrawTextLayout(
+                                    v(frame.x, y + d * (1.0 - progress) * lift),
+                                    &layout,
+                                    &self.brush,
+                                    TEXT_OPTIONS,
+                                );
+                            }
+                            d2d.PopAxisAlignedClip();
+                            i = j;
+                        }
                     } else {
                         d2d.DrawTextLayout(v(frame.x, y), &layout, &self.brush, TEXT_OPTIONS);
                     }
@@ -665,6 +730,40 @@ impl ContentCache {
                         self.brush.SetColor(&d2c(*color));
                         d2d.DrawGeometry(&geom, &self.brush, width, &self.round);
                     }
+                }
+                Content::Monogram { initials } => {
+                    // Gradasi monogram kontak iOS (#A5ABB8 → #858994), inisial putih semibold.
+                    let r = frame.w.min(frame.h) / 2.0;
+                    let (cx, cy) = (frame.center_x(), frame.center_y());
+                    let steps = 12;
+                    for i in 0..steps {
+                        // Pita horizontal di dalam lingkaran: gradasi vertikal tanpa sumber daya brush baru.
+                        let t0 = i as f32 / steps as f32;
+                        let t1 = (i + 1) as f32 / steps as f32;
+                        let mix = |a: f32, b: f32| a + (b - a) * (t0 + t1) / 2.0;
+                        let c = Color::new(mix(0.647, 0.522), mix(0.671, 0.537), mix(0.722, 0.580), 1.0);
+                        self.brush.SetColor(&d2c(self.tone(c)));
+                        let band = D2D_RECT_F {
+                            left: cx - r,
+                            top: cy - r + 2.0 * r * t0,
+                            right: cx + r,
+                            bottom: cy - r + 2.0 * r * t1 + 0.5,
+                        };
+                        d2d.PushAxisAlignedClip(&band, D2D1_ANTIALIAS_MODE_ALIASED);
+                        d2d.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: v(cx, cy),
+                                radiusX: r,
+                                radiusY: r,
+                            },
+                            &self.brush,
+                        );
+                        d2d.PopAxisAlignedClip();
+                    }
+                    let (layout, _, th) =
+                        self.layout(initials, TextStyle::Title, frame.w, Align::Center, false)?;
+                    self.brush.SetColor(&d2c(self.tone(Color::WHITE)));
+                    d2d.DrawTextLayout(v(frame.x, cy - th / 2.0), &layout, &self.brush, TEXT_OPTIONS);
                 }
                 Content::Pill { color } => {
                     let pressed = f.pressed == Some(p.node.key);
@@ -1361,6 +1460,90 @@ fn build_phase5_glyphs(factory: &ID2D1Factory1, map: &mut HashMap<Glyph, GlyphGe
     // Bulan sabit (fokus): lingkaran dikurangi lingkaran yang digeser.
     let moon = exclude(f, &circle(f, 0.5, 0.5, 0.42)?, &circle(f, 0.7, 0.32, 0.33)?)?;
     map.insert(Glyph::Moon, fill_stroke(Some(moon), None));
+
+    // Pesawat dari atas, hidung ke kanan (seperti ikon mode pesawat).
+    let plane = path(
+        f,
+        &[
+            (
+                &[
+                    (0.08, 0.465),
+                    (0.80, 0.45),
+                    (0.93, 0.47),
+                    (0.97, 0.5),
+                    (0.93, 0.53),
+                    (0.80, 0.55),
+                    (0.08, 0.535),
+                ],
+                true,
+            ),
+            (&[(0.50, 0.46), (0.30, 0.06), (0.41, 0.06), (0.68, 0.46)], true),
+            (&[(0.50, 0.54), (0.30, 0.94), (0.41, 0.94), (0.68, 0.54)], true),
+            (&[(0.13, 0.47), (0.05, 0.26), (0.13, 0.26), (0.27, 0.47)], true),
+            (&[(0.13, 0.53), (0.05, 0.74), (0.13, 0.74), (0.27, 0.53)], true),
+        ],
+    )?;
+    map.insert(
+        Glyph::Airplane,
+        fill_stroke(Some(plane.clone()), Some((plane, 0.05))),
+    );
+
+    // Rune Bluetooth.
+    let bt = lines(
+        f,
+        &[vec![
+            (0.26, 0.30),
+            (0.72, 0.68),
+            (0.50, 0.88),
+            (0.50, 0.12),
+            (0.72, 0.32),
+            (0.26, 0.70),
+        ]],
+    )?;
+    map.insert(Glyph::Bluetooth, fill_stroke(None, Some((bt, 0.1))));
+
+    // Lampu malam: matahari terbenam (setengah lingkaran di atas cakrawala + sinar).
+    let mut half = arc(0.5, 0.7, 0.24, 180.0, 360.0);
+    half.push((0.5, 0.7));
+    let mut rays = vec![vec![(0.06, 0.7), (0.94, 0.7)], vec![(0.3, 0.86), (0.7, 0.86)]];
+    for a in [200.0f32, 235.0, 270.0, 305.0, 340.0] {
+        let r = a.to_radians();
+        rays.push(vec![
+            (0.5 + 0.33 * r.cos(), 0.7 + 0.33 * r.sin()),
+            (0.5 + 0.44 * r.cos(), 0.7 + 0.44 * r.sin()),
+        ]);
+    }
+    map.insert(
+        Glyph::NightLight,
+        fill_stroke(Some(closed(&half)?), Some((lines(f, &rays)?, 0.08))),
+    );
+
+    // Pengukur (mode daya): busur terbuka di bawah, jarum ke kanan atas, poros bulat.
+    let needle = 315.0f32.to_radians();
+    let gauge = lines(
+        f,
+        &[
+            arc(0.5, 0.58, 0.4, 145.0, 395.0),
+            vec![
+                (0.5, 0.58),
+                (0.5 + 0.27 * needle.cos(), 0.58 + 0.27 * needle.sin()),
+            ],
+        ],
+    )?;
+    map.insert(
+        Glyph::Gauge,
+        fill_stroke(Some(circle(f, 0.5, 0.58, 0.08)?), Some((gauge, 0.09))),
+    );
+
+    // Hotspot seluler: dua cincin bertaut (seperti Personal Hotspot iPhone).
+    let rings = lines(
+        f,
+        &[
+            arc(0.37, 0.39, 0.25, 0.0, 360.0),
+            arc(0.63, 0.61, 0.25, 0.0, 360.0),
+        ],
+    )?;
+    map.insert(Glyph::Hotspot, fill_stroke(None, Some((rings, 0.1))));
     Ok(())
 }
 
@@ -1459,6 +1642,12 @@ impl ContentCache {
                 } => {
                     (text, style, *align as u8).hash(&mut h);
                     hash_color(*color, &mut h);
+                    if let Some(roll) = &p.roll {
+                        roll.old.hash(&mut h);
+                        for (progress, dir) in &roll.chars {
+                            ((progress * 200.0) as i32, *dir).hash(&mut h);
+                        }
+                    }
                     if *marquee
                         && let Ok((_, tw, _)) = self.layout(text, *style, p.frame.w, *align, true)
                         && tw > p.frame.w + 0.5
@@ -1486,6 +1675,7 @@ impl ContentCache {
                     hash_color(*color, &mut h);
                 }
                 Content::Pill { color } => hash_color(*color, &mut h),
+                Content::Monogram { initials } => initials.hash(&mut h),
                 Content::Battery { level, color } => {
                     ((level * 1000.0) as i32).hash(&mut h);
                     hash_color(*color, &mut h);

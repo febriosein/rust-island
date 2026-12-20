@@ -183,6 +183,14 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
       HUD muncul (mis. mute mic), pil mengecil dulu ke ukuran diam, lalu melebar dan isi baru muncul
       dari buram; volume yang diubah terus tidak mengulang animasi; tidak ada isi lama yang "muncul
       lagi" atau bergeser selama transisi.
+- [ ] **N6** Gerak halus: saat island melebar/membuka, isi bergerak bersama tepi bentuk (tidak muncul
+      di posisi akhir lebih dulu); angka waktu musik & timer bergulir per digit; tidak ada teks yang
+      bergetar saat bergerak.
+- [ ] **N7** Pengaturan cepat (tanpa harus semua): nyalakan/matikan mode pesawat, Bluetooth, lampu
+      malam, ganti mode daya (Pengaturan → Sistem → Daya), cas sampai 100%, nyalakan hotspot seluler
+      & sambungkan HP → masing-masing muncul sekali dengan ikon & status yang benar; mode pesawat
+      tidak diikuti alert Wi-Fi/Bluetooth/jaringan tambahan; hotspot tampil sebagai cincin hijau +
+      jumlah perangkat dan hilang saat dimatikan.
 
 ## Kriteria rilis 1.0
 

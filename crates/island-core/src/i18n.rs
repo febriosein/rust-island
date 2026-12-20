@@ -72,6 +72,18 @@ pub struct Strings {
     pub quit: &'static str,
     pub config_error: &'static str,
     pub crashed: &'static str,
+    // Pengaturan cepat & daya
+    pub airplane: &'static str,
+    pub bluetooth: &'static str,
+    pub wifi: &'static str,
+    pub night_light: &'static str,
+    pub power_mode: &'static str,
+    pub power_efficiency: &'static str,
+    pub power_balanced: &'static str,
+    pub power_performance: &'static str,
+    pub battery_full: &'static str,
+    pub hotspot: &'static str,
+    pub hotspot_idle: &'static str,
 }
 
 const ID: Strings = Strings {
@@ -120,6 +132,17 @@ const ID: Strings = Strings {
     quit: "Keluar",
     config_error: "Config tidak valid",
     crashed: "Island sempat berhenti tak terduga",
+    airplane: "Mode pesawat",
+    bluetooth: "Bluetooth",
+    wifi: "Wi-Fi",
+    night_light: "Lampu malam",
+    power_mode: "Mode daya",
+    power_efficiency: "Hemat daya",
+    power_balanced: "Seimbang",
+    power_performance: "Performa",
+    battery_full: "Terisi penuh",
+    hotspot: "Hotspot seluler",
+    hotspot_idle: "Belum ada perangkat",
 };
 
 const EN: Strings = Strings {
@@ -168,6 +191,17 @@ const EN: Strings = Strings {
     quit: "Quit",
     config_error: "Invalid config",
     crashed: "The island quit unexpectedly",
+    airplane: "Airplane mode",
+    bluetooth: "Bluetooth",
+    wifi: "Wi-Fi",
+    night_light: "Night light",
+    power_mode: "Power mode",
+    power_efficiency: "Efficiency",
+    power_balanced: "Balanced",
+    power_performance: "Performance",
+    battery_full: "Fully charged",
+    hotspot: "Mobile hotspot",
+    hotspot_idle: "No devices yet",
 };
 
 /// Teks tetap dalam bahasa aktif.
@@ -194,6 +228,15 @@ pub fn more(n: usize) -> String {
     match lang() {
         Lang::Id => format!("+{n} lagi"),
         Lang::En => format!("+{n} more"),
+    }
+}
+
+/// "2 perangkat terhubung" (hotspot seluler).
+pub fn devices_connected(n: u32) -> String {
+    match lang() {
+        Lang::Id => format!("{n} perangkat terhubung"),
+        Lang::En if n == 1 => "1 device connected".into(),
+        Lang::En => format!("{n} devices connected"),
     }
 }
 

@@ -388,7 +388,7 @@ impl SettingsApp {
                 "Tampilkan alert singkat saat…"
             },
         );
-        let rows: [(&mut bool, &str, &str); 10] = [
+        let rows: [(&mut bool, &str, &str); 15] = [
             (
                 &mut h.volume,
                 "Volume atau mute berubah",
@@ -438,6 +438,31 @@ impl SettingsApp {
                 &mut h.key_lock,
                 "Caps Lock / Num Lock ditekan",
                 "Caps Lock / Num Lock is pressed",
+            ),
+            (
+                &mut h.airplane,
+                "Mode pesawat menyala / mati",
+                "Airplane mode turns on / off",
+            ),
+            (
+                &mut h.radios,
+                "Bluetooth / Wi-Fi dinyalakan atau dimatikan",
+                "Bluetooth / Wi-Fi is turned on or off",
+            ),
+            (
+                &mut h.night_light,
+                "Lampu malam menyala / mati",
+                "Night light turns on / off",
+            ),
+            (
+                &mut h.power_mode,
+                "Mode daya berganti (hemat daya / seimbang / performa)",
+                "Power mode changes (efficiency / balanced / performance)",
+            ),
+            (
+                &mut h.hotspot,
+                "Hotspot seluler tampil selama menyala",
+                "Show the mobile hotspot while it is on",
             ),
         ];
         for (value, id, en_text) in rows {

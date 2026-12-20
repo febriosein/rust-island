@@ -19,11 +19,11 @@ pub mod shape;
 pub mod view;
 
 pub use activity::{ActivityEntry, ActivityKind, Countdown, Priority, Stopwatch};
-pub use alert::{Alert, AlertKind, AlertSize, LockKey, PrivacyKind};
+pub use alert::{Alert, AlertKind, AlertSize, LockKey, PowerMode, PrivacyKind, RadioKind};
 pub use geom::{Color, Rect};
 pub use media::{Artwork, MediaSnapshot, PlaybackStatus};
 pub use motion::Motion;
-pub use scene::{Placed, Scene};
+pub use scene::{Area, Placed, Roll, Scene, Transition};
 pub use scheduler::Presentation;
 pub use shape::{ShapeAnim, ShapeGeometry, ShapeTarget};
-pub use view::{Action, Content, Glyph, Key, Node, TextStyle, ViewModel};
+pub use view::{Action, Content, Glyph, HotspotView, Key, Node, TextStyle, ViewModel};

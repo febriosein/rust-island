@@ -113,6 +113,21 @@ pub fn activate(app_id: &str) {
     }
 }
 
+/// Buka URI Windows (mis. `ms-settings:network-mobilehotspot`).
+pub fn open_uri(uri: &str) {
+    let target = HSTRING::from(uri);
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &target,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,6 +7,8 @@ pub enum ActivityKind {
     Timer,
     /// Rak file sementara (drag file ke island).
     Shelf,
+    /// Hotspot seluler Windows menyala (seperti Personal Hotspot iPhone).
+    Hotspot,
     /// Aktivitas dari app/skrip lain lewat API (`handle` = nomor internal island).
     External {
         handle: u16,
