@@ -1,6 +1,30 @@
 # dynamicrust
 
 Island bergaya Dynamic Island iPhone untuk Windows 11, ditulis dengan Rust.
+
+<p align="center">
+  <img src="docs/img/transisi-musik.gif" alt="Island berubah dari pil diam menjadi musik compact, terbuka menjadi kartu musik, berganti lagu, lalu kembali compact">
+  <br>
+  <sub>Pil diam → musik compact → kartu musik terbuka → ganti lagu → kembali compact</sub>
+</p>
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/img/musik-compact.png" width="253" alt="Pil musik compact dengan sampul album di kiri dan visualizer di kanan"><br><sub>Musik compact: sampul album dan visualizer</sub></td>
+    <td align="center"><img src="docs/img/musik-terbuka.png" width="424" alt="Kartu musik terbuka berisi judul lagu, artis, progress bar, dan tombol mundur, jeda, maju"><br><sub>Kartu musik terbuka: progress dan kontrol media</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/img/hud-mikrofon.png" width="312" alt="HUD mikrofon dimatikan dengan ikon mikrofon merah dan teks Mikrofon dimatikan"><br><sub>HUD mikrofon dimatikan, bergaya Silent iPhone</sub></td>
+    <td align="center"><img src="docs/img/panggilan.png" width="424" alt="Banner panggilan WhatsApp dari Andi dengan tombol tolak merah dan angkat hijau"><br><sub>Banner panggilan masuk: tolak atau angkat</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/img/timer-stopwatch.png" width="309" alt="Kapsul timer oranye 0:03 dengan gelembung stopwatch 0:02 di sebelahnya"><br><sub>Timer dan stopwatch berjalan bersamaan (split)</sub></td>
+    <td align="center"><img src="docs/img/hotspot.png" width="424" alt="Island terbuka menampilkan Hotspot seluler, 2 perangkat terhubung"><br><sub>Hotspot seluler: jumlah perangkat tersambung</sub></td>
+  </tr>
+</table>
+
+<p align="center"><sub>Semua gambar diambil dari mode <code>island.exe --demo</code> (data contoh, bukan isi PC sungguhan).</sub></p>
+
 Panduan pemakaian: [docs/panduan.md](docs/panduan.md). Rencana lengkap ada di [PLAN.md](PLAN.md),
 keputusan arsitektur di [docs/adr](docs/adr), API untuk app & skrip di [docs/api.md](docs/api.md), checklist uji
 rilis di [docs/uji-rilis-1.0.md](docs/uji-rilis-1.0.md), dan analisis frame per frame Dynamic Island iPhone
