@@ -1558,11 +1558,11 @@ dependencies = [
 
 [[package]]
 name = "island-anim"
-version = "0.9.0"
+version = "0.9.1"
 
 [[package]]
 name = "island-app"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "island-anim",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "island-config"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "serde",
  "toml_edit",
@@ -1587,14 +1587,14 @@ dependencies = [
 
 [[package]]
 name = "island-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "island-anim",
 ]
 
 [[package]]
 name = "island-ipc"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "island-providers"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "island-core",
@@ -1614,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "island-sdk"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "island-ipc",
  "serde_json",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "island-settings"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "eframe",
  "island-config",
@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "island-setup"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1842,7 +1842,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "media-probe"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "windows 0.101.0",
@@ -1987,7 +1987,7 @@ dependencies = [
 
 [[package]]
 name = "notif-probe"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "windows 0.101.0",
@@ -3205,7 +3205,7 @@ dependencies = [
 
 [[package]]
 name = "system-probe"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "island-providers",
 ]

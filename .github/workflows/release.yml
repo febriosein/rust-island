@@ -138,7 +138,7 @@ jobs:
             flags=()
             if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
             gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "Dynamic Island $VERSION" --notes-file "$notes" "${flags[@]}"
+              --title "Island untuk Windows $VERSION" --notes-file "$notes" "${flags[@]}"
           fi
 
           echo "Rilis: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
