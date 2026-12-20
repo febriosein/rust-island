@@ -1,0 +1,45 @@
+# ADR 0016 — Installer sendiri & ZIP portable
+
+- Status: **Diterima**
+- Tanggal: 20 Desember 2026
+- Melengkapi: ADR 0013 (paket MSIX)
+
+## Konteks
+
+Paket MSIX (ADR 0013) butuh sertifikat yang dipercaya. Untuk dibagikan, itu berarti sertifikat
+code signing berbayar, atau pengguna harus memasang sertifikat pengembangan sebagai Administrator.
+Dibutuhkan paket yang bisa langsung dipakai siapa saja: installer biasa dan ZIP portable. Mesin
+build tidak punya Inno Setup, NSIS, atau WiX.
+
+## Keputusan
+
+- **Installer = program Rust** (`crates/island-setup`), tanpa alat pihak ketiga:
+  - File island dikompres DEFLATE oleh `packaging\build-dist.ps1` lalu disematkan
+    (`include_bytes!`), dan dibuka dengan `flate2` (sudah ada di dependensi).
+  - Dipasang per pengguna (`%LOCALAPPDATA%\Programs\Dynamic Island`), tanpa admin. Manifest
+    `asInvoker` mencegah Windows meminta UAC untuk exe bernama "Setup".
+  - Membuat shortcut Start Menu (island & Settings), entri HKCU di Aplikasi terpasang, dan
+    `uninstall.exe` (salinan installer). Uninstall berjalan dari salinan di `%TEMP%` agar folder
+    instalasi bisa dihapus seluruhnya, lalu salinan itu menghapus dirinya sendiri.
+  - "Mulai bersama Windows" ditulis ke config island dan ke kunci Run dengan format yang sama
+    dengan island, sehingga keduanya tidak saling melawan.
+  - Memperbarui: island yang berjalan dari folder instalasi ditutup dulu (setelah bertanya).
+  - Dialog memakai `MessageBox` dalam bahasa Indonesia atau Inggris, mengikuti bahasa Windows.
+  - Mode senyap untuk otomasi dan uji: `--quiet`, `--dir`, `--no-system`, `--autostart`,
+    `--launch`, `--purge`.
+- **ZIP portable**: tiga exe, lisensi font, dan `BACA-SAYA.txt`. Data tetap di `%APPDATA%` dan
+  `%LOCALAPPDATA%`.
+- **Ikon exe**: `packaging\island.ico` (dibuat `make-icon.ps1`; DIB 32-bit untuk ukuran kecil,
+  PNG untuk 256 px) disematkan ke island.exe, island-settings.exe, dan setup lewat file `.res`
+  yang ditulis `build.rs` (`packaging\winres.rs`) dan diterima langsung oleh linker MSVC.
+- Build workspace biasa membuat installer dengan payload kosong, sehingga test dan clippy tetap
+  cepat. Installer berisi hanya dibuat oleh `build-dist.ps1`.
+
+## Konsekuensi
+
+- Exe belum ditandatangani, jadi SmartScreen memperingatkan di PC lain sampai ada sertifikat code
+  signing.
+- Installer ±7,7 MB (payload 15,5 MB → 6,8 MB), ZIP ±6,8 MB.
+- Diuji: instal senyap ke folder sementara (semua file identik dengan hasil build), uninstall
+  (folder & salinan sementara terhapus). Dialog interaktif, shortcut, dan entri registry perlu
+  diuji di PC sungguhan (lihat checklist rilis).

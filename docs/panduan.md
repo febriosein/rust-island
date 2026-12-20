@@ -6,11 +6,28 @@ Dynamic Island di iPhone.
 
 ## Memasang
 
-**Versi portable** (tanpa instalasi):
+**Installer** (disarankan): jalankan `DynamicIsland-<versi>-Setup.exe`.
 
-1. Build sekali: `cargo build --release` (butuh Rust & Visual Studio Build Tools, lihat README).
-2. Jalankan `target\release\island.exe`. Ikon pil kecil muncul di tray.
-3. Agar berjalan otomatis saat masuk Windows: klik kanan ikon tray → **Mulai bersama Windows**.
+1. Dipasang untuk pengguna ini saja, di `%LOCALAPPDATA%\Programs\Dynamic Island`. Tidak perlu hak
+   administrator.
+2. Installer bertanya apakah island dijalankan otomatis saat Windows dimulai (bisa diubah
+   kapan saja di Settings → Umum), lalu menawarkan menjalankannya.
+3. Island muncul di Start ("Dynamic Island" dan "Dynamic Island Settings"). Hapus lewat
+   Pengaturan Windows → Aplikasi → Aplikasi terpasang → Dynamic Island. Uninstaller bertanya
+   apakah pengaturan & data juga dihapus.
+4. Menjalankan installer versi baru di atas yang lama = memperbarui; island yang sedang
+   berjalan ditutup dulu.
+
+Windows SmartScreen bisa memperingatkan karena installer tidak ditandatangani: pilih **More
+info** → **Run anyway**.
+
+**ZIP portable** (tanpa instalasi): ekstrak `DynamicIsland-<versi>-Portable-x64.zip` ke folder mana
+saja, lalu jalankan `island.exe`. Agar berjalan otomatis saat masuk Windows: klik kanan ikon tray →
+**Mulai bersama Windows** (jangan pindahkan foldernya setelah itu). Untuk menghapus: keluar dari
+island, lalu hapus foldernya.
+
+**Dari kode sumber**: `cargo build --release`, lalu jalankan `target\release\island.exe` (butuh
+Rust & Visual Studio Build Tools, lihat README).
 
 **Paket MSIX** (muncul di Start, bisa di-uninstall dari Pengaturan → Aplikasi):
 
@@ -20,8 +37,8 @@ Dynamic Island di iPhone.
    memercayai sertifikat itu (hanya di PC ini), lalu memasang paketnya.
 3. Buka **Dynamic Island** dari Start. Perintah `islandctl` juga tersedia di terminal.
 
-Jangan menjalankan versi portable dan versi MSIX bersamaan. Yang kedua hanya akan membuka
-Pengaturan milik yang pertama.
+Jangan menjalankan dua versi (installer, portable, MSIX, atau hasil build) bersamaan. Yang kedua
+hanya akan membuka Pengaturan milik yang pertama.
 
 ## Sehari-hari
 

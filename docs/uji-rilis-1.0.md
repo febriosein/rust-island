@@ -191,6 +191,12 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
       & sambungkan HP → masing-masing muncul sekali dengan ikon & status yang benar; mode pesawat
       tidak diikuti alert Wi-Fi/Bluetooth/jaringan tambahan; hotspot tampil sebagai cincin hijau +
       jumlah perangkat dan hilang saat dimatikan.
+- [ ] **N8** Installer: jalankan `dist\DynamicIsland-<versi>-Setup.exe` → tidak ada UAC; dialog
+      berbahasa sesuai Windows; island ada di Start (dengan ikon) dan di Aplikasi terpasang; pilih
+      "Mulai bersama Windows" → island berjalan setelah restart; jalankan setup lagi saat island
+      berjalan → ditutup lalu diperbarui; uninstall dari Pengaturan → file, shortcut, entri, dan
+      autostart hilang (data hanya bila dipilih).
+- [ ] **N9** ZIP portable: ekstrak ke folder lain → `island.exe` berjalan; BACA-SAYA.txt terbaca.
 
 ## Kriteria rilis 1.0
 

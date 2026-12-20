@@ -26,6 +26,26 @@ Pil hitam muncul di tengah atas layar utama dan ikon pil kecil muncul di tray. P
 island berubah menjadi album art + bar visualizer. Hanya satu island yang bisa berjalan
 sekaligus; menjalankan `island.exe` lagi membuka Settings.
 
+### Installer & ZIP portable
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build-dist.ps1
+```
+
+Hasilnya di `dist\`:
+
+- `DynamicIsland-<versi>-Setup.exe`: installer per pengguna (tanpa admin, `crates/island-setup`).
+  Membuat shortcut Start Menu, mendaftar di Aplikasi terpasang, menyediakan uninstaller, dan
+  bisa menyetel "Mulai bersama Windows". Untuk otomasi: `--quiet [--dir <folder>] [--autostart]
+  [--launch]`, dan `uninstall.exe --uninstall --quiet [--purge]`.
+- `DynamicIsland-<versi>-Portable-x64.zip`: ekstrak lalu jalankan `island.exe`.
+- `SHA256SUMS.txt`.
+
+Tidak butuh alat pihak ketiga (Inno Setup/NSIS/WiX): installernya program Rust yang membawa
+file terkompresi. Ikon exe dibuat dari `packaging\island.ico` (`packaging\make-icon.ps1`) dan
+disematkan lewat `packaging\winres.rs`. Exe belum ditandatangani; untuk dibagikan luas, tanda
+tangani dengan sertifikat code signing agar SmartScreen tidak memperingatkan.
+
 ### Paket MSIX (opsional)
 
 Agar terpasang seperti aplikasi biasa (Start, uninstall, autostart resmi, perintah `islandctl` di
@@ -177,6 +197,7 @@ crates/island-app        jendela, renderer D3D11 + Direct2D, input, drag-and-dro
                          main loop
 crates/island-settings   aplikasi Settings (egui), exe terpisah
 crates/island-sdk        klien Rust untuk API + CLI islandctl
+crates/island-setup      installer per pengguna + uninstaller (packaging\build-dist.ps1)
 examples/api/            contoh klien PowerShell, Node.js, Python
 spikes/                  probe (media, notifikasi, system-probe untuk HUD)
 docs/adr/                keputusan arsitektur & hasil pengukuran

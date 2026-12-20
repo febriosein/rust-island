@@ -1630,6 +1630,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "island-setup"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "island-config",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
