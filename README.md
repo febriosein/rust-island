@@ -147,14 +147,15 @@ membagikan paket ke orang lain, tanda tangani dengan sertifikat code signing res
 | Scroll di atas island | Volume naik / turun (di atas timer: sisa waktu ±1 menit) |
 | `Shift` + scroll | Maju / mundur 5 detik per langkah dalam lagu |
 | Seret pil ke kiri/kanan | Sembunyikan aktivitas sementara (muncul lagi saat berubah, atau lewat menu) |
+| Seret pil ke atas, atau `Ctrl+Alt+H` | [Sembunyikan island](docs/panduan.md#menyembunyikan-island): tinggal garis tipis yang tembus klik. Kursor diam di tepi atas = muncul sebentar; seret ke bawah = menetap |
 | Seret file dari Explorer ke island | Masuk shelf; klik ubin = buka, seret ubin keluar = salin ke folder/app lain, tombol ⇪ = kode QR untuk [mengirim ke HP](docs/panduan.md#mengirim-file-ke-hp) lewat Wi-Fi yang sama, atau panel Bagikan Windows |
 | Klik banner notifikasi | Buka app pengirim (kursor di atas banner menahannya) |
 | Klik kanan | Menu (buka app, putar/jeda, stopwatch, timer, sembunyikan/tampilkan aktivitas, kosongkan shelf, banner notifikasi on/off, Pengaturan, keluar) |
-| Ikon tray: klik / klik kanan | Settings / menu (Pengaturan, Jeda island, Buka file config, Mulai bersama Windows, Keluar) |
+| Ikon tray: klik / klik kanan | Settings, atau tampilkan island bila sedang disembunyikan / menu (Sembunyikan island, Pengaturan, Buka file config, Mulai bersama Windows, Keluar) |
 | Kursor keluar dari island | Collapse otomatis setelah 1,6 detik |
 | Sentuh / pena: ketuk | Buka app musik; saat terbuka, tekan tombol atau tutup |
 | Sentuh / pena: tahan | Expand (pil kosong: menu); menutup sendiri 5 detik setelah sentuhan terakhir |
-| Sentuh / pena: geser | Ke samping = sembunyikan aktivitas, ke atas = tutup island / banner |
+| Sentuh / pena: geser | Ke samping = sembunyikan aktivitas, ke atas = tutup kartu / banner, atau sembunyikan island |
 | `Ctrl+Alt+S` | Mulai / hentikan stopwatch (tampil split bersama musik) |
 | `Ctrl+Alt+T` | Timer (durasi terakhir, awalnya 5 menit) / jeda / hentikan alarm |
 | `Ctrl+Alt+I` | Expand / collapse |
@@ -170,7 +171,7 @@ perubahan langsung berlaku tanpa tombol Simpan.
 
 - **Umum**: bahasa (otomatis dari bahasa/region Windows, Indonesia, Inggris), mulai bersama
   Windows, monitor (utama, ikuti app aktif, atau satu monitor pilihan), mode klik (buka/tutup island, atau seperti iPhone: klik = buka app musik, tahan =
-  buka island), sembunyikan saat layar penuh, waktu auto-collapse, scroll volume, swipe,
+  buka island), sembunyikan saat layar penuh, waktu auto-collapse, scroll volume, swipe, yang tetap muncul saat disembunyikan,
   pemberitahuan versi baru.
 - **Media**, **HUD sistem** (15 sakelar), **Notifikasi** (panggilan, sembunyikan isi pesan,
   durasi banner, app yang dibisukan), **Privasi & Fokus**, **Shelf & Timer** (pilihan menit).

@@ -10,6 +10,7 @@ mod config_watch;
 mod crash;
 mod demo;
 mod dragdrop;
+mod edge;
 #[cfg(test)]
 mod fuzz_tests;
 mod ipc_server;
@@ -275,7 +276,7 @@ fn apply_config(
         }
     }
     if let Some(t) = tray {
-        t.refresh(TRAY_TIP);
+        refresh_tray(t, app);
     }
     for p in &problems {
         eprintln!("[hotkey] {p}");
@@ -301,6 +302,11 @@ fn apply_accessibility(app: &mut App, renderer: &mut Renderer) {
 }
 
 const TRAY_TIP: &str = "Island untuk Windows";
+
+fn refresh_tray(tray: &mut tray::Tray, app: &App) {
+    let hidden = app.tucked();
+    tray.refresh(if hidden { i18n::s().tray_hidden } else { TRAY_TIP }, hidden);
+}
 
 /// Status `api.enabled` terakhir (dibaca server setiap putaran).
 static API_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -619,6 +625,7 @@ fn main() -> Result<()> {
                     let (cx, cy) = windows.to_canvas(x, y);
                     effects.extend(app.on_up(b, cx, cy, now, unix));
                 }
+                UiEvent::Move(..) if windows.edge_move(clock.real_now()) => {}
                 UiEvent::Move(x, y) => {
                     let (cx, cy) = windows.to_canvas(x, y);
                     effects.extend(app.on_move(cx, cy, now));
@@ -645,10 +652,18 @@ fn main() -> Result<()> {
                 UiEvent::SettingsChanged => {
                     apply_accessibility(&mut app, &mut renderer);
                     if let Some(t) = &mut tray {
-                        t.refresh(TRAY_TIP);
+                        refresh_tray(t, &app);
                     }
                 }
-                UiEvent::Tray(Button::Left) | UiEvent::OpenSettings => effects.push(Effect::OpenSettings),
+                UiEvent::Tray(Button::Left) => {
+                    if !app.untuck(now) {
+                        effects.push(Effect::OpenSettings);
+                    }
+                }
+                UiEvent::OpenSettings => {
+                    app.untuck(now);
+                    effects.push(Effect::OpenSettings);
+                }
                 UiEvent::Tray(_) => {
                     if let Some(id) = windows.popup_menu(&app.tray_menu_items(), false) {
                         effects.extend(app.on_menu(id, now, unix));
@@ -795,6 +810,10 @@ fn main() -> Result<()> {
             break "--exit-after";
         }
 
+        if windows.poll_edge(clock.real_now()) {
+            app.peek(now);
+        }
+
         // 3. Timer, lalu efek ke dunia luar.
         effects.extend(app.tick(now));
         while let Some(effect) = effects.pop() {
@@ -834,7 +853,6 @@ fn main() -> Result<()> {
                     drop(sharing.take());
                     sharing = Some(share_to_phone(id, paths, hotspot, real, send_tx.clone(), wake));
                 }
-                Effect::Capture(on) => windows.set_capture(on),
                 Effect::ContextMenu { touch } => {
                     if let Some(id) = windows.popup_menu(&app.menu_items(), touch) {
                         effects.extend(app.on_menu(id, clock.now(), unix_now()));
@@ -867,6 +885,9 @@ fn main() -> Result<()> {
         }
         if app.take_send_stop() {
             drop(sharing.take());
+        }
+        if let Some(t) = tray.as_mut().filter(|t| t.dim != app.tucked()) {
+            refresh_tray(t, &app);
         }
         let events = app.take_ipc_events();
         if let Some(server) = &ipc {
@@ -921,7 +942,7 @@ fn main() -> Result<()> {
 
             app.update_scene(t, unix_now());
             let hit = app.hit_shape(t);
-            windows.set_hit_shape(hit);
+            windows.set_hit_shape(hit, frame_real);
             let images = app.images();
             for art in &images {
                 renderer.ensure_image(art)?;
@@ -932,6 +953,7 @@ fn main() -> Result<()> {
             let placed = app.placed(t);
             let input = FrameInput {
                 shape: app.geometry(t),
+                line: app.line_color(),
                 nodes: &placed,
                 levels: (audio.is_live() && !args.demo && !args.fake_media).then(|| audio.levels()),
                 now: t,
@@ -979,6 +1001,9 @@ fn main() -> Result<()> {
             let mut timeout = INFINITE;
             if let Some(d) = app.next_deadline(now) {
                 timeout = timeout.min(clock.to_real_ms(d - now));
+            }
+            if let Some(t) = windows.edge_deadline() {
+                timeout = timeout.min(((t - clock.real_now()).max(0.0) * 1000.0).ceil() as u32);
             }
             if live {
                 let wait = (next_live - real).max(0.0);

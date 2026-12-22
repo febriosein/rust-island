@@ -110,6 +110,8 @@ pub enum AlertKind {
         text: String,
         warning: bool,
     },
+    /// Petunjuk cara memunculkan island lagi, pada beberapa kali pertama disembunyikan.
+    TuckHint,
     /// Versi baru island tersedia (bergaya `Notice`); klik membuka halaman release `url`.
     Update {
         version: String,
@@ -167,6 +169,7 @@ impl AlertKind {
             AlertKind::Notification { call: true, .. } => 15.0,
             AlertKind::Notification { .. } => 5.0,
             AlertKind::Notice { .. } => 4.0,
+            AlertKind::TuckHint => 2.0,
             // Bisa diklik: beri waktu sedikit lebih lama (kursor di atasnya juga menahannya).
             AlertKind::Update { .. } => 6.0,
             _ => 2.6,

@@ -23,6 +23,8 @@ pub struct Tray {
     hwnd: HWND,
     icon: HICON,
     light: bool,
+    /// Island disembunyikan: ikonnya redup.
+    pub dim: bool,
     tip: String,
 }
 
@@ -31,8 +33,9 @@ impl Tray {
         let light = system::light_taskbar();
         let mut tray = Self {
             hwnd,
-            icon: make_icon(hwnd, light)?,
+            icon: make_icon(hwnd, light, false)?,
             light,
+            dim: false,
             tip: tip.to_string(),
         };
         tray.notify(NIM_ADD)?;
@@ -72,17 +75,18 @@ impl Tray {
         let _ = self.notify(NIM_ADD);
     }
 
-    /// Tema taskbar / DPI berubah → gambar ulang ikon. Juga memperbarui tooltip.
-    pub fn refresh(&mut self, tip: &str) {
+    /// Tema taskbar atau keadaan island berubah → gambar ulang ikon. Juga memperbarui tooltip.
+    pub fn refresh(&mut self, tip: &str, dim: bool) {
         let light = system::light_taskbar();
-        if light != self.light
-            && let Ok(icon) = make_icon(self.hwnd, light)
+        if (light != self.light || dim != self.dim)
+            && let Ok(icon) = make_icon(self.hwnd, light, dim)
         {
             unsafe {
                 let _ = DestroyIcon(self.icon);
             }
             self.icon = icon;
             self.light = light;
+            self.dim = dim;
         }
         self.tip = tip.to_string();
         let _ = self.notify(NIM_MODIFY);
@@ -120,11 +124,12 @@ pub fn icon_alpha(n: u32) -> Vec<f32> {
     out
 }
 
-fn make_icon(hwnd: HWND, light: bool) -> Result<HICON> {
+fn make_icon(hwnd: HWND, light: bool, dim: bool) -> Result<HICON> {
     unsafe {
         let dpi = GetDpiForWindow(hwnd).max(96);
         let n = GetSystemMetricsForDpi(SM_CXSMICON, dpi).clamp(16, 64) as u32;
         let rgb = if light { 0u8 } else { 255u8 };
+        let full = if dim { 255.0 * 0.45 } else { 255.0 };
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -142,7 +147,7 @@ fn make_icon(hwnd: HWND, light: bool) -> Result<HICON> {
         let px = std::slice::from_raw_parts_mut(bits as *mut u8, (n * n * 4) as usize);
         for (i, a) in icon_alpha(n).into_iter().enumerate() {
             // Ikon 32-bit memakai alpha tidak-premultiplied.
-            px[i * 4..i * 4 + 4].copy_from_slice(&[rgb, rgb, rgb, (a * 255.0).round() as u8]);
+            px[i * 4..i * 4 + 4].copy_from_slice(&[rgb, rgb, rgb, (a * full).round() as u8]);
         }
         let mask = CreateBitmap(n as i32, n as i32, 1, 1, None);
         let info = ICONINFO {

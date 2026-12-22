@@ -158,7 +158,8 @@ bagian yang sudah terbukti ditulis di bawah itemnya sebagai *Sebagian:*.
 
 - [ ] **I1** Ganti tema Windows terang ↔ gelap → ikon tray berganti warna (hitam/putih) dan tetap
       terlihat.
-- [x] **I2** Menu tray → Jeda island → island hilang & tidak ada alert/banner; Lanjutkan → kembali.
+- [ ] **I2** Menu tray → Sembunyikan island → tinggal garis tipis, ikon tray meredup; klik ikon tray → island
+      kembali; klik sekali lagi → Pengaturan. *(Menggantikan "Jeda island".)*
 - [ ] **I3** Menu tray → centang "Mulai bersama Windows" → sign out / restart → island berjalan sendiri
       setelah login (tanpa jendela konsol).
 - [ ] **I4** Hapus centangnya → restart → island **tidak** berjalan sendiri.
@@ -199,6 +200,25 @@ bagian yang sudah terbukti ditulis di bawah itemnya sebagai *Sebagian:*.
       dan lagu benar-benar berpindah setelah roda berhenti.
 - [x] **K9** (opsional) Pengaturan → Umum → Gaya → Notch → island menempel ke tepi atas tanpa celah; klik
       dengan kursor mentok di tepi atas tetap membuka island; kembalikan ke pil.
+
+### Sembunyi & tampil
+
+- [ ] **K10** (wajib) Buka browser selebar layar dengan banyak tab, putar musik, lalu geser pil ke atas →
+      menjadi garis tipis; tab di belakangnya langsung bisa diklik.
+- [ ] **K11** (wajib) Dengan island tersembunyi, pindah-pindah tab seperti biasa selama beberapa menit →
+      tidak ada klik yang hilang, island tidak muncul tanpa diminta.
+- [ ] **K12** (wajib) Diamkan kursor di garis → pil muncul; jauhkan kursor → hilang lagi. Munculkan lagi, geser
+      ke bawah → menetap.
+- [ ] **K13** (wajib) `Ctrl+Alt+H` dua kali → sembunyi, lalu tampil. Pil diam yang kosong juga bisa digeser.
+- [ ] **K14** (wajib) Selagi tersembunyi: ubah volume dan ganti lagu → tidak muncul apa pun; timer 1 menit habis
+      → alarm muncul, dan setelah dihentikan island tersembunyi lagi.
+- [ ] **K15** (wajib) Selagi tersembunyi: seret file dari Explorer ke garis → shelf terbuka dan menerima file.
+- [ ] **K16** (wajib) Buka kamera selagi tersembunyi → garis menjadi hijau.
+- [ ] **K17** (opsional, butuh layar sentuh atau pena) Geser pil ke atas dengan jari → sembunyi; ketuk garis di
+      tepi atas → muncul ±5 dtk; geser ke bawah selagi tampil → menetap.
+- [ ] **K18** (opsional, butuh dua monitor, satu di atas yang lain) Island di monitor bawah, tersembunyi → kursor
+      yang berhenti di garis tetap memunculkannya; kursor yang lewat ke monitor atas tidak.
+- [ ] **K19** Gaya notch: ulangi K10 dan K12.
 
 ## L. API untuk app & skrip
 

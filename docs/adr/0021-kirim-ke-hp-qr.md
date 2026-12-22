@@ -23,7 +23,7 @@ klik bagikan, pindai QR dengan iPhone, lalu file masuk ke folder Unduhan.
 ### Server (`crates/island-share`)
 
 - Hidup hanya selama kartu dipakai: berhenti saat **✕**, shelf dikosongkan atau dimatikan, island
-  dijeda, 1 menit setelah semua terkirim, atau 10 menit tidak dipakai. Jeda 1 menit perlu karena
+  disembunyikan, 1 menit setelah semua terkirim, atau 10 menit tidak dipakai. Jeda 1 menit perlu karena
   browser bisa meminta ulang file sesudah pemilik HP mengetuk "Unduh".
 - Terikat ke **satu alamat** (Wi-Fi, kabel, atau hotspot laptop), port acak. Bila ada perangkat di hotspot,
   alamat hotspot didahulukan. Laptop pindah jaringan → kartu berkata gagal, bukan QR yang mati diam-diam.

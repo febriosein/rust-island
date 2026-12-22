@@ -28,6 +28,9 @@ auto_collapse = 1.6
 scroll_volume = true
 # Seret pil ke kiri/kanan untuk menyembunyikan aktivitas sementara.
 swipe_to_hide = true
+# Saat island disembunyikan (geser pil ke atas), yang tetap muncul sebentar: "important" (panggilan,
+# alarm timer, baterai lemah), "all" (semua), atau "none" (tidak ada).
+alerts_when_hidden = "important"
 
 [media]
 # Tampilkan lagu / video yang sedang diputar.
@@ -96,6 +99,8 @@ presets = [1, 5, 10, 25]
 
 [hotkeys]
 # Contoh: "Ctrl+Alt+Q", "Win+Shift+I", "Ctrl+F12". Kosongkan ("") untuk mematikan.
+# hide: sembunyikan / tampilkan island.
+hide = "Ctrl+Alt+H"
 quit = "Ctrl+Alt+Q"
 stopwatch = "Ctrl+Alt+S"
 timer = "Ctrl+Alt+T"

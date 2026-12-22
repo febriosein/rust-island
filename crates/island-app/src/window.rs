@@ -38,8 +38,9 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, ReleaseCapture,
-    SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, UnregisterHotKey, VK_CAPITAL, VK_NUMLOCK,
+    GetAsyncKeyState, GetCapture, GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    RegisterHotKey, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    UnregisterHotKey, VIRTUAL_KEY, VK_CAPITAL, VK_LBUTTON, VK_MBUTTON, VK_NUMLOCK, VK_RBUTTON,
 };
 use windows::Win32::UI::Input::Pointer::GetPointerType;
 use windows::Win32::UI::Input::{
@@ -52,6 +53,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::edge::{Edge, Pointer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -72,6 +75,7 @@ pub enum TouchPhase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotkey {
+    Hide,
     Quit,
     Stopwatch,
     Expand,
@@ -314,6 +318,8 @@ struct Placement {
     origin: (i32, i32),
     size: (u32, u32),
     scale: f32,
+    /// Ada monitor lain tepat di atas tepi atas layar ini.
+    open_above: bool,
 }
 
 fn monitor_rect(monitor: HMONITOR) -> Option<RECT> {
@@ -435,7 +441,16 @@ fn placement_on(monitor: HMONITOR, notch: bool) -> Result<Placement> {
         // Mode notch: garis TOP kanvas digeser ke tepi layar; tata letak isi tidak berubah.
         let up = if notch { shape::notch_shift(scale) } else { 0 };
         let origin = (rc.left + ((rc.right - rc.left) - size.0 as i32) / 2, rc.top - up);
+        let middle = (rc.left + rc.right) / 2;
+        let above = MonitorFromPoint(
+            POINT {
+                x: middle,
+                y: rc.top - 1,
+            },
+            MONITOR_DEFAULTTONULL,
+        );
         Ok(Placement {
+            open_above: !above.is_invalid(),
             monitor,
             monitor_rect: rc,
             origin,
@@ -451,9 +466,16 @@ pub struct HitShape {
     pub pill: Rect,
     pub radius: f32,
     pub bubble: Option<Rect>,
-    /// Mode notch: area klik lurus sampai ke tepi atas layar.
-    pub notch: bool,
+    /// Area klik lurus sampai ke tepi atas layar.
+    pub to_edge: bool,
+    /// Island disembunyikan: `pill` hanya sensor di tepi atas layar (lihat `edge.rs`).
+    pub sensor: bool,
 }
+
+/// Tinggi sensor bila ada monitor lain di atasnya: kursor tidak berhenti di tepi layar.
+const SENSOR_OPEN: f32 = 6.0;
+/// Kursor dianggap masih di tepi atas sampai sejauh ini (DIP).
+const EDGE_ZONE: f32 = 8.0;
 
 pub struct IslandWindows {
     pub visual: HWND,
@@ -466,6 +488,9 @@ pub struct IslandWindows {
     hooks: Vec<HWINEVENTHOOK>,
     power: Vec<HPOWERNOTIFY>,
     hidden: bool,
+    /// Jendela hit sedang tampil.
+    hit_shown: bool,
+    edge: Edge,
     /// App yang aktif sebelum menu atau panel Bagikan dibuka.
     focus_from: Option<HWND>,
     /// Panel Bagikan sudah diminta tetapi belum muncul.
@@ -620,6 +645,8 @@ impl IslandWindows {
                 hooks,
                 power,
                 hidden: true,
+                hit_shown: false,
+                edge: Edge::new(),
                 focus_from: None,
                 panel_pending: false,
             })
@@ -695,10 +722,79 @@ impl IslandWindows {
         let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
         unsafe {
             let _ = ShowWindow(self.visual, cmd);
-            let _ = ShowWindow(self.hit, cmd);
         }
+        self.sync_hit();
         if visible {
             self.raise();
+        }
+    }
+
+    /// Jendela hit tampil bersama island; saat island disembunyikan pengguna, hanya selama
+    /// sensornya menunggu kursor.
+    fn sync_hit(&mut self) {
+        let show = !self.hidden && (!self.edge.active() || self.edge.armed());
+        if show == self.hit_shown {
+            return;
+        }
+        self.hit_shown = show;
+        unsafe {
+            if show {
+                let _ = ShowWindow(self.hit, SW_SHOWNOACTIVATE);
+                return;
+            }
+            if GetCapture() == self.hit {
+                let _ = ReleaseCapture();
+            }
+            let _ = ShowWindow(self.hit, SW_HIDE);
+        }
+        // Tidak ada WM_MOUSELEAVE yang bisa diandalkan dari jendela yang dilepas.
+        TRACKING.set(false);
+    }
+
+    /// Kursor bergerak di atas jendela hit. `true` = itu sensornya, bukan island: sensor sudah
+    /// dilepas dan klik berikutnya sampai ke app di belakangnya. `now` = jam nyata.
+    pub fn edge_move(&mut self, now: f64) -> bool {
+        if !self.edge.active() {
+            return false;
+        }
+        let p = self.pointer(); // sekaligus membuang klik lama dari catatan GetAsyncKeyState
+        if self.edge.enter(p.x, now) {
+            self.sync_hit();
+        }
+        true
+    }
+
+    /// Kapan [`Self::poll_edge`] perlu dipanggil; `None` = kursor tidak di tepi atas.
+    pub fn edge_deadline(&self) -> Option<f64> {
+        self.edge.deadline()
+    }
+
+    /// Periksa kursor bila sudah waktunya. `true` = kursor diam di tepi atas: munculkan island.
+    pub fn poll_edge(&mut self, now: f64) -> bool {
+        if self.edge.deadline().is_none_or(|t| now < t) {
+            return false;
+        }
+        let reveal = self.edge.poll(self.pointer(), now);
+        self.sync_hit();
+        reveal
+    }
+
+    /// Kursor terhadap zona tepi atas (seluas sensor, sedikit lebih tinggi).
+    fn pointer(&self) -> Pointer {
+        let p = &self.placement;
+        let mut pt = POINT::default();
+        let known = unsafe { GetCursorPos(&mut pt) }.is_ok();
+        let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0 as i32) } != 0;
+        // Ketiganya selalu dibaca: bit "pernah ditekan" terhapus saat dibaca.
+        let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(down).contains(&true);
+        let x = (pt.x - p.origin.0) as f32 / p.scale;
+        let y = (pt.y - p.monitor_rect.top) as f32 / p.scale;
+        Pointer {
+            inside: known
+                && (x - CANVAS_W / 2.0).abs() <= shape::EDGE_W / 2.0
+                && (0.0..=EDGE_ZONE).contains(&y),
+            x,
+            pressed,
         }
     }
 
@@ -765,18 +861,20 @@ impl IslandWindows {
         Ok(resized)
     }
 
-    /// Jendela hit mengikuti bentuk; hanya memanggil Win32 jika bentuk (px) berubah.
-    pub fn set_hit_shape(&mut self, shape: HitShape) {
+    /// Jendela hit mengikuti bentuk; hanya memanggil Win32 jika bentuk (px) berubah. `now` = jam
+    /// nyata.
+    pub fn set_hit_shape(&mut self, mut shape: HitShape, now: f64) {
+        if shape.sensor && self.placement.open_above {
+            shape.pill.h = SENSOR_OPEN;
+        }
+        self.edge.set_active(shape.sensor, now);
+        self.sync_hit();
         let s = self.placement.scale;
         let px = |v: f32| (v * s).round() as i32;
         let bounds = shape.bubble.map_or(shape.pill, |b| shape.pill.union(&b));
-        // Mode notch: area klik mulai tepat dari tepi layar.
+        let edge = self.placement.monitor_rect.top - self.placement.origin.1;
         let top = |y: f32| {
-            if shape.notch {
-                px(y).min(shape::notch_shift(s))
-            } else {
-                px(y)
-            }
+            if shape.to_edge { px(y).min(edge) } else { px(y) }
         };
         let (x0, y0) = (px(bounds.x), top(bounds.y));
         let key = [
@@ -808,7 +906,7 @@ impl IslandWindows {
             );
             let d = px(shape.radius) * 2;
             // Sudut atas region jatuh di luar jendela bila bentuknya menempel ke tepi layar.
-            let up = if shape.notch { d } else { 0 };
+            let up = if shape.to_edge { d } else { 0 };
             let rgn = CreateRoundRectRgn(
                 px(shape.pill.x) - x0,
                 top(shape.pill.y) - y0 - up,
@@ -819,7 +917,7 @@ impl IslandWindows {
             );
             if let Some(b) = shape.bubble {
                 let d = px(b.w);
-                let up = if shape.notch { d } else { 0 };
+                let up = if shape.to_edge { d } else { 0 };
                 let circle = CreateRoundRectRgn(
                     px(b.x) - x0,
                     top(b.y) - y0 - up,
@@ -833,17 +931,6 @@ impl IslandWindows {
             }
             if SetWindowRgn(self.hit, Some(rgn), false) == 0 {
                 let _ = DeleteObject(rgn.into());
-            }
-        }
-    }
-
-    /// Tangkap mouse (untuk drag progress bar).
-    pub fn set_capture(&self, on: bool) {
-        unsafe {
-            if on {
-                SetCapture(self.hit);
-            } else {
-                let _ = ReleaseCapture();
             }
         }
     }
@@ -1062,6 +1149,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     _ => Button::Middle,
                 };
                 let down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
+                // Lemparan cepat sudah di luar pil sebelum gerakan berikutnya tercatat, jadi mouse
+                // ditangkap sejak ditekan.
+                match msg {
+                    WM_LBUTTONDOWN => drop(SetCapture(hwnd)),
+                    WM_LBUTTONUP => drop(ReleaseCapture()),
+                    _ => {}
+                }
                 push(if down {
                     UiEvent::Down(button, x, y)
                 } else {

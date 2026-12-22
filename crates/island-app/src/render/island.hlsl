@@ -13,6 +13,7 @@ cbuffer Island : register(b0)
     float4 params;    // radius sudut, k gooey, alpha bayangan, sebaran bayangan (px)
     float4 extra;     // opacity keseluruhan, garis tepi kontras tinggi (px),
                       // mode notch: tepi atas layar (px; 0 = pil mengambang), jari-jari bahu (px)
+    float4 tint;      // warna isi bentuk (rgb, sudah dikali kadarnya; hitam = pil biasa), -
     float4 bar_color; // rgb premultiplied, alpha
     float4 bar_info;  // jumlah bar, -, -, -
     float4 bars[5];   // x, y, w, h (px)
@@ -88,7 +89,7 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target
     // Di atas tepi layar (monitor lain di atasnya) tidak digambar apa pun.
     if (notch && p.y < extra.z)
         return 0.0;
-    return float4(ring, ring, ring, max(a, ring)); // premultiplied
+    return float4(max(tint.rgb * fill * extra.x, ring), max(a, ring)); // premultiplied
 }
 
 float4 ps_content(float4 pos : SV_Position) : SV_Target

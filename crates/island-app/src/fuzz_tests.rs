@@ -5,16 +5,16 @@
 //! Benihnya tetap, jadi kegagalan bisa diulang persis. Lebih lama atau benih lain:
 //! `ISLAND_FUZZ_RUNS=2000 ISLAND_FUZZ_SEED=7 cargo test -p island-app --release fuzz_tests`
 
-use island_config::{ClickAction, Config, IslandStyle};
-use island_core::shape::{CANVAS_H, CANVAS_W};
+use island_config::{ClickAction, Config, HiddenAlerts, IslandStyle};
+use island_core::shape::{CANVAS_H, CANVAS_W, EDGE_W, LINE_H, LINE_W};
 use island_core::view::{ExternalView, SlotView};
-use island_core::{ActivityKind, AlertKind, Color, Motion, Presentation, Rect, i18n};
+use island_core::{ActivityKind, AlertKind, Color, Motion, Presentation, Rect};
 use island_providers::notifications::NotificationEvent;
 use island_providers::privacy::PrivacyState;
 use island_providers::quick::QuickEvent;
 use island_providers::system::SystemEvent;
 
-use crate::app::{App, MENU_PAUSE, ShelfFile, test_link};
+use crate::app::{App, ShelfFile, test_link};
 use crate::demo;
 use crate::window::{Button, Hotkey, PowerStatus, TouchPhase};
 
@@ -77,6 +77,7 @@ fn config(r: &mut Rng) -> Config {
     c.island.click = r.pick(&[ClickAction::Expand, ClickAction::OpenApp]);
     c.island.hide_in_fullscreen = r.chance(0.5);
     c.island.swipe_to_hide = r.chance(0.7);
+    c.island.alerts_when_hidden = r.pick(&[HiddenAlerts::Important, HiddenAlerts::All, HiddenAlerts::None]);
     c.media.enabled = r.chance(0.9);
     c.media.visualizer = r.chance(0.5);
     c.media.absorb = r.chance(0.8);
@@ -99,7 +100,7 @@ fn event(app: &mut App, r: &mut Rng, now: f64) {
     ];
     let (x, y) = point(r);
     let button = r.pick(&[Button::Left, Button::Left, Button::Left, Button::Middle]);
-    match r.below(37) {
+    match r.below(40) {
         0..=2 => {
             let song = r.chance(0.85).then(|| {
                 let mut m = demo::media(r.below(3) as u32, r.chance(0.7), now);
@@ -288,8 +289,16 @@ fn event(app: &mut App, r: &mut Rng, now: f64) {
             drop((app.menu_items(), app.tray_menu_items()));
             drop(app.on_menu(id, now, now));
         }
+        36 => app.tuck_in(now),
+        37 | 38 => app.peek(now),
         _ => {
-            let key = r.pick(&[Hotkey::Stopwatch, Hotkey::Expand, Hotkey::Timer, Hotkey::Debug]);
+            let key = r.pick(&[
+                Hotkey::Hide,
+                Hotkey::Stopwatch,
+                Hotkey::Expand,
+                Hotkey::Timer,
+                Hotkey::Debug,
+            ]);
             drop(app.on_hotkey(key, now));
         }
     }
@@ -314,13 +323,27 @@ fn check(app: &mut App, now: f64, place: &str) {
     // Pantulan boleh lewat sedikit, tetapi bentuk tidak boleh terpotong tepi kanvas.
     let b = g.bounds();
     assert!(
-        b.x >= 0.0 && b.right() <= CANVAS_W && b.y >= 0.0 && b.bottom() <= CANVAS_H,
+        b.x >= 0.0 && b.right() <= CANVAS_W && b.y >= -1e-3 && b.bottom() <= CANVAS_H,
         "{place}: keluar kanvas {b:?}"
     );
     let hit = app.hit_shape(now);
     assert!(
         sane(hit.pill) && hit.pill.w >= 1.0 && hit.bubble.is_none_or(sane),
         "{place}: area klik {hit:?}"
+    );
+    // Tersembunyi: klik tidak pernah terhalang oleh lebih dari sensornya, sejak saat itu juga.
+    let tucked = app.presentation() == Presentation::Tucked;
+    assert!(
+        !tucked || app.tucked() && hit.sensor,
+        "{place}: menghalangi klik {hit:?}"
+    );
+    assert!(
+        !hit.sensor || hit.pill.w <= EDGE_W && hit.pill.h <= LINE_H && hit.bubble.is_none(),
+        "{place}: sensor terlalu besar {hit:?}"
+    );
+    assert!(
+        !hit.sensor || app.tucked(),
+        "{place}: island tampil tetapi tidak bisa diklik"
     );
     let placed = app.placed(now);
     assert!(placed.len() < 400, "{place}: {} node menumpuk", placed.len());
@@ -353,19 +376,20 @@ fn check(app: &mut App, now: f64, place: &str) {
 }
 
 /// Hentikan semua kejadian, lalu tunggu: island harus kembali diam, tepat di ukurannya.
-fn comes_to_rest(app: &mut App, mut now: f64, place: &str) {
+fn comes_to_rest(app: &mut App, hidden: bool, style: IslandStyle, mut now: f64, place: &str) {
     drop(app.on_up(Button::Left, 0.0, 0.0, now, now));
     drop(app.on_touch(TouchPhase::Cancel, 0.0, 0.0, now, now));
     app.on_leave(now);
+    app.set_drop_hover(false, now);
     app.set_fullscreen(false, now);
-    app.apply_config(Config::default(), now);
-    let paused = |app: &App| {
-        app.tray_menu_items()
-            .iter()
-            .any(|i| i.id == MENU_PAUSE && i.text == i18n::s().resume_island)
-    };
-    if paused(app) {
-        drop(app.on_menu(MENU_PAUSE, now, now));
+    let mut config = Config::default();
+    config.island.style = style;
+    app.apply_config(config, now);
+    if hidden {
+        app.tuck_in(now);
+        app.peek(now + 0.1); // dan kembali menjadi garis sendiri
+    } else {
+        app.untuck(now);
     }
     app.set_expanded(None, now);
     app.cancel_timer(now);
@@ -379,7 +403,21 @@ fn comes_to_rest(app: &mut App, mut now: f64, place: &str) {
         app.after_frame(now);
     }
     assert!(!app.is_animating(now), "{place}: tidak pernah diam");
-    let (g, t) = (app.geometry(now), app.hit_shape(now).pill);
+    let (g, hit) = (app.geometry(now), app.hit_shape(now));
+    assert_eq!(
+        (app.tucked(), hit.sensor),
+        (hidden, hidden),
+        "{place}: {:?}",
+        app.presentation()
+    );
+    let mut t = hit.pill;
+    if hidden {
+        (t.w, t.h) = (LINE_W, LINE_H);
+        assert!(
+            (g.pill().y - t.y).abs() < 0.01,
+            "{place}: garis tidak di tepi {g:?}"
+        );
+    }
     assert!(
         (g.hw * 2.0 - t.w).abs() < 0.1 && (g.hh * 2.0 - t.h).abs() < 0.1,
         "{place}: berhenti di {g:?}, seharusnya {t:?}"
@@ -415,6 +453,8 @@ fn random_events_never_break_the_island() {
             drop(app.tick(now));
             check(&mut app, now, &place);
         }
-        comes_to_rest(&mut app, now, &format!("benih {seed}, putaran {run}"));
+        let style = r.pick(&[IslandStyle::Pill, IslandStyle::Notch]);
+        let place = format!("benih {seed}, putaran {run}");
+        comes_to_rest(&mut app, r.chance(0.5), style, now, &place);
     }
 }

@@ -40,6 +40,11 @@ impl Spring {
     pub const PRESS: Spring = Spring::new(0.20, 1.00);
     /// Pantulan alert / lepas tekan.
     pub const BOUNCE: Spring = Spring::new(0.35, 0.65);
+    /// Pil menjadi garis tipis di tepi atas: cepat dan tanpa pantulan, supaya yang di belakangnya
+    /// segera terlihat.
+    pub const TUCK: Spring = Spring::new(0.34, 1.00);
+    /// Garis tipis kembali menjadi pil.
+    pub const UNTUCK: Spring = Spring::new(0.40, 0.80);
     /// Fade konten tanpa pantulan.
     pub const FADE: Spring = Spring::new(0.30, 1.00);
 

@@ -62,7 +62,7 @@
   tema berubah. Ukurannya mengikuti DPI (`SM_CXSMICON`), dan dipasang lagi saat Explorer
   dimulai ulang (`TaskbarCreated`).
 - Klik kiri (`NIN_SELECT`; `WM_LBUTTONUP` dari klik yang sama diabaikan) = Settings. Klik kanan = menu: Pengaturan…, Jeda island (island disembunyikan,
-  alert & banner berhenti), Buka file config, Mulai bersama Windows (✓), Keluar.
+  alert & banner berhenti; diganti "Sembunyikan island" di [ADR 0022](0022-sembunyi-tampil.md)), Buka file config, Mulai bersama Windows (✓), Keluar.
 
 ### Autostart
 

@@ -286,7 +286,7 @@ pub fn test_link(url: &str) -> Link {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{MENU_PAUSE, MENU_SEND_STOP, MENU_SHELF_CLEAR};
+    use super::super::{MENU_SEND_STOP, MENU_SHELF_CLEAR, MENU_TUCK};
     use super::*;
 
     const URL: &str = "http://192.168.1.7:50123/AbCdEfGhIjKlMnOp";
@@ -453,7 +453,7 @@ mod tests {
     fn nothing_keeps_serving_out_of_sight() {
         let off: [fn(&mut App, f64); 4] = [
             |app, now| drop(app.on_menu(MENU_SHELF_CLEAR, now, 0.0)),
-            |app, now| drop(app.on_menu(MENU_PAUSE, now, 0.0)),
+            |app, now| drop(app.on_menu(MENU_TUCK, now, 0.0)),
             |app, now| drop(app.on_menu(MENU_SEND_STOP, now, 0.0)),
             |app, now| {
                 let mut c = Config::default();

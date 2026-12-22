@@ -759,8 +759,22 @@ installer & ZIP portable ([0016](docs/adr/0016-installer-portable.md)), pemberit
 ([0020](docs/adr/0020-notch-menyerap-test-render.md)), dan kirim file ke HP lewat QR
 ([0021](docs/adr/0021-kirim-ke-hp-qr.md)).
 
-**Semua pekerjaan kode di rencana ini sudah dibuat.** Menunggu pengguna: checklist uji nyata, nilai
+**Semua pekerjaan kode Fase 0–8 sudah dibuat.** Menunggu pengguna: checklist uji nyata, nilai
 identitas dari Partner Center, lisensi repo.
+
+### Fase 9 — Mudah disembunyikan, mudah ditampilkan
+
+Island menutupi tab browser atau kotak pencarian di belakangnya, dan belum ada cara cepat untuk
+menyingkirkannya. Rencana lengkap: [docs/rencana-sembunyi-tampil.md](docs/rencana-sembunyi-tampil.md).
+
+- **Tahap A (M) — kode selesai** ([ADR 0022](docs/adr/0022-sembunyi-tampil.md)): geser pil ke atas atau
+  `Ctrl+Alt+H` → menjadi garis tipis yang tembus klik; dorong kursor ke tepi atas → muncul lagi. Panggilan
+  dan alarm tetap tampil. Belum diuji: jari, pena, dan dua monitor (checklist K10–K19).
+- **Tahap B (M):** otomatis: hanya saat ada aktivitas, menghindari jendela, atau per app.
+- **Tahap C (S), bila masih perlu:** tembus sesaat, dan posisi kiri/kanan.
+
+**Selesai jika:** area di belakang bisa diklik ≤ 0,3 dtk setelah digeser; island kembali ≤ 0,5 dtk; tidak
+ada klik di baris tab yang hilang; CPU diam tidak naik.
 
 ---
 

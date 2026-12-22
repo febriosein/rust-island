@@ -2,6 +2,7 @@
 //! Tidak menyentuh Win32/GPU; main loop menerjemahkan `Effect` menjadi aksi nyata.
 
 mod send;
+mod tuck;
 
 use island_anim::Spring;
 use std::collections::{HashMap, VecDeque};
@@ -9,9 +10,11 @@ use std::path::PathBuf;
 
 use island_config::{ClickAction, Config, HotkeySpec, IslandStyle};
 use island_core::i18n;
+use island_core::scheduler::Visibility;
+use island_core::shape::{CANVAS_W, EDGE_W, LINE_H};
 use island_core::view::{self, ExternalView, ShelfFileView, StopwatchView, TimerView, UNLOCK_STAGE};
 use island_core::{
-    Action, ActivityEntry, ActivityKind, Alert, AlertKind, Artwork, Countdown, HotspotView, Key,
+    Action, ActivityEntry, ActivityKind, Alert, AlertKind, Artwork, Color, Countdown, HotspotView, Key,
     MediaSnapshot, Motion, Placed, PlaybackStatus, PowerMode, Presentation, Priority, PrivacyKind, RadioKind,
     Rect, Scene, ShapeAnim, ShapeGeometry, ShapeTarget, Stopwatch, Transition, ViewModel, scheduler,
 };
@@ -97,7 +100,7 @@ pub const MENU_NOTIFICATIONS: u32 = 18;
 pub const MENU_SHELF_CLEAR: u32 = 19;
 /// Pilihan timer di menu: (id menu, menit).
 pub const MENU_SETTINGS: u32 = 20;
-pub const MENU_PAUSE: u32 = 21;
+pub const MENU_TUCK: u32 = 21;
 pub const MENU_OPEN_CONFIG: u32 = 22;
 pub const MENU_AUTOSTART: u32 = 23;
 pub const MENU_RESTART: u32 = 24;
@@ -172,7 +175,6 @@ pub enum Effect {
     OpenConfig,
     /// Config diubah dari menu → simpan ke config.toml.
     SaveConfig(Box<Config>),
-    Capture(bool),
     ContextMenu {
         touch: bool,
     },
@@ -180,6 +182,15 @@ pub enum Effect {
     /// Tutup lalu jalankan island lagi (menu tray).
     Restart,
     Quit,
+}
+
+/// Arah seretan, dikunci dari gerakan pertama yang jelas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drag {
+    /// Ke samping: sembunyikan aktivitas utama.
+    Side,
+    /// Ke atas atau bawah (lihat `app/tuck.rs`).
+    Lift,
 }
 
 struct Press {
@@ -190,7 +201,7 @@ struct Press {
     in_bubble: bool,
     start_x: f32,
     start_y: f32,
-    dragging: bool,
+    drag: Option<Drag>,
     /// Dari jari/pena, bukan mouse.
     touch: bool,
     /// Jari sudah bergeser melewati `TOUCH_SLOP`: bukan ketukan lagi.
@@ -250,8 +261,12 @@ pub struct App {
     pub config: Config,
     /// Status fullscreen dari sistem (island disembunyikan hanya jika config mengizinkan).
     fullscreen_raw: bool,
-    /// Dijeda dari menu tray: island disembunyikan.
-    paused: bool,
+    /// Disembunyikan pengguna (lihat `app/tuck.rs`).
+    tuck: tuck::Tuck,
+    /// Mengintip sampai waktu ini; `None` selama kursor di atasnya.
+    peek_until: Option<f64>,
+    /// Berapa kali petunjuk cara memunculkan island sudah tampil.
+    tuck_hints: u32,
     notification_queue: VecDeque<(AlertKind, f64)>,
     notification_icons: HashMap<u64, Artwork>,
     privacy: PrivacyState,
@@ -310,6 +325,8 @@ pub struct SavedState {
     pub timer: Option<(f64, f64, bool)>,
     pub stopwatch: Option<(f64, bool)>,
     pub last_timer: f64,
+    /// Petunjuk cara memunculkan island yang sudah tampil.
+    pub tuck_hints: u32,
 }
 
 /// File di shelf.
@@ -366,7 +383,9 @@ impl App {
             brightness: None,
             config: Config::default(),
             fullscreen_raw: false,
-            paused: false,
+            tuck: tuck::Tuck::Out,
+            peek_until: None,
+            tuck_hints: 0,
             notification_queue: VecDeque::new(),
             notification_icons: HashMap::new(),
             privacy: PrivacyState::default(),
@@ -605,7 +624,9 @@ impl App {
                 self.ringing_since = Some(now);
                 self.last_ring = now;
                 self.alert = None;
-                self.expanded = Some(ActivityKind::Timer);
+                if self.passes(true) {
+                    self.expanded = Some(ActivityKind::Timer);
+                }
                 self.collapse_at = None;
                 if self.config.timer.sound {
                     effects.push(Effect::Sound(Sound::TimerDone));
@@ -672,7 +693,7 @@ impl App {
         match (old, new) {
             // Dibuka (klik/tahan): isi langsung tampil buram lalu menajam.
             (_, Presentation::Expanded(_)) => 0.02,
-            (Presentation::Idle | Presentation::Hidden, _) => CONTENT_LAG,
+            (Presentation::Idle | Presentation::Hidden | Presentation::Tucked, _) => CONTENT_LAG,
             (Presentation::Expanded(_), _) => CONTENT_LAG * 0.8,
             _ => APPEAR_DELAY,
         }
@@ -686,13 +707,20 @@ impl App {
             self.expanded = None;
         }
         let alert = self.alert.as_ref().map(|a| a.kind.size());
-        let p = scheduler::present(&acts, self.expanded, self.fullscreen || self.paused, alert);
+        let p = scheduler::present(&acts, self.expanded, self.visibility(), alert);
         let indicator = self.config.privacy.indicator && self.privacy.strongest().is_some();
         let identity = self.identity_of(p);
         let changed = p != self.presentation || identity != self.identity;
         if changed || indicator != self.indicator {
             let before = self.shape.geometry(now).bounds();
-            let target = ShapeTarget::for_presentation(p).with_indicator(indicator);
+            let mut target = ShapeTarget::for_presentation(p).with_indicator(indicator);
+            if p == Presentation::Hidden && self.tuck == tuck::Tuck::In {
+                // Garisnya memudar di tempat; pil tidak ikut muncul sekejap.
+                target = ShapeTarget {
+                    visible: false,
+                    ..ShapeTarget::for_presentation(Presentation::Tucked)
+                };
+            }
             let old = self.presentation;
             let swap = changed && Self::is_swap(old, p) && !self.motion.reduced;
             // Sampul lagu sedang terbang: tetap diam sampai tiba, lalu membengkak dan melebar.
@@ -776,7 +804,6 @@ impl App {
             && self.alert.is_none()
             && self.swap.is_none()
             && !self.fullscreen
-            && !self.paused
             && !self.media_visible(now)
             && !self.is_hidden(ActivityKind::Media);
         (calm && self.config.media.enabled && self.config.media.absorb && !self.motion.reduced)
@@ -877,10 +904,11 @@ impl App {
         }
     }
 
-    fn expand_target(&self, in_bubble: bool) -> Option<ActivityKind> {
+    fn expand_target(&self, in_bubble: bool, now: f64) -> Option<ActivityKind> {
         match self.presentation {
             Presentation::Compact(k) | Presentation::Expanded(k) => Some(k),
             Presentation::Split { primary, secondary } => Some(if in_bubble { secondary } else { primary }),
+            Presentation::Tucked => scheduler::ordered(&self.activities(now)).first().map(|a| a.kind),
             Presentation::Idle | Presentation::Hidden | Presentation::Alert(_) => None,
         }
     }
@@ -891,9 +919,9 @@ impl App {
     /// Tidak menyela saat pengguna sedang membuka island (expanded) atau saat fullscreen.
     pub fn show_alert(&mut self, kind: AlertKind, now: f64) {
         if self.fullscreen
-            || self.paused
             || matches!(self.presentation, Presentation::Expanded(_))
             || !self.alert_allowed(&kind)
+            || !self.passes(Self::important(&kind))
         {
             return;
         }
@@ -937,6 +965,7 @@ impl App {
     fn show_pending_update(&mut self, now: f64) {
         if self.alert.is_none()
             && !self.alert_blocked()
+            && self.passes(false)
             && let Some(kind) = self.pending_update.take()
         {
             self.show_alert(kind, now);
@@ -1292,7 +1321,7 @@ impl App {
             AlertKind::Notification { .. } => self.config.notifications.enabled,
             AlertKind::Privacy { .. } => self.config.privacy.alert,
             AlertKind::Focus { .. } => self.config.focus.alert,
-            AlertKind::Notice { .. } => true,
+            AlertKind::Notice { .. } | AlertKind::TuckHint => true,
             AlertKind::Update { .. } => self.config.general.check_updates,
             AlertKind::Custom { .. } => self.config.api.enabled,
             AlertKind::Airplane { .. } => h.airplane,
@@ -1324,7 +1353,7 @@ impl App {
         );
         if (touch || self.config.island.click == ClickAction::OpenApp)
             && collapsed
-            && self.expand_target(in_bubble) == Some(ActivityKind::Media)
+            && self.expand_target(in_bubble, now) == Some(ActivityKind::Media)
             && let Some(m) = &self.media
         {
             effects.push(Effect::OpenSource(m.app_id.clone()));
@@ -1344,6 +1373,8 @@ impl App {
             (Hotkey::Timer, &k.timer),
             (Hotkey::Expand, &k.expand),
             (Hotkey::Debug, &k.debug),
+            // Terakhir: kombinasi yang sudah dipilih pengguna untuk hal lain tetap menang.
+            (Hotkey::Hide, &k.hide),
         ] {
             match HotkeySpec::parse(text) {
                 Ok(Some(spec)) if !list.iter().any(|(_, s)| *s == spec) => list.push((key, spec)),
@@ -1361,10 +1392,7 @@ impl App {
     // ---------------------------------------------------------------- Fase 5
 
     fn alert_blocked(&self) -> bool {
-        self.fullscreen
-            || self.paused
-            || self.expanded.is_some()
-            || matches!(self.presentation, Presentation::Expanded(_))
+        self.fullscreen || self.expanded.is_some() || matches!(self.presentation, Presentation::Expanded(_))
     }
 
     /// Notifikasi Windows baru → banner. Banner yang sedang tampil tidak disela (kecuali
@@ -1374,7 +1402,7 @@ impl App {
         let mut ev = ev;
         ev.is_call &= n.calls;
         let silenced = self.focus == Some(true) && self.config.focus.silence_notifications && !ev.is_call;
-        if !n.enabled || silenced || n.is_muted(&ev.app_name) {
+        if !n.enabled || silenced || n.is_muted(&ev.app_name) || !self.passes(ev.is_call) {
             return;
         }
         if !n.show_content && !ev.is_call {
@@ -1563,6 +1591,7 @@ impl App {
                 .map(|(t, _)| (t.duration, t.remaining(now), t.is_running())),
             stopwatch: self.stopwatch.map(|(s, _)| (s.elapsed(now), s.is_running())),
             last_timer: self.last_timer,
+            tuck_hints: self.tuck_hints,
         }
     }
 
@@ -1571,6 +1600,7 @@ impl App {
         // Yang lebih dulu berjalan tetap di pil, yang belakangan di lingkaran (seperti sebelum ditutup).
         let ago = ago.max(0.0);
         self.last_timer = s.last_timer.max(10.0);
+        self.tuck_hints = s.tuck_hints;
         if let Some((duration, remaining, running)) = s.timer {
             let left = if running { remaining - ago } else { remaining };
             // Habis saat island mati: berdering jika belum lama, selain itu dibuang.
@@ -1594,7 +1624,7 @@ impl App {
 
     /// Roda mouse di atas island → volume (di atas timer: ubah sisa waktu).
     pub fn on_wheel(&mut self, delta: i32, now: f64) -> Vec<Effect> {
-        if matches!(self.presentation, Presentation::Hidden) || delta == 0 {
+        if matches!(self.presentation, Presentation::Hidden | Presentation::Tucked) || delta == 0 {
             return Vec::new();
         }
         // Di atas timer (compact/expanded): roda mengubah sisa waktu per menit.
@@ -1619,7 +1649,7 @@ impl App {
 
     /// Shift+scroll di atas island → maju/mundur dalam lagu, di mana pun lagunya tampil.
     pub fn on_shift_wheel(&mut self, delta: i32, now: f64, unix_now: f64) -> Vec<Effect> {
-        if matches!(self.presentation, Presentation::Hidden) || delta == 0 {
+        if matches!(self.presentation, Presentation::Hidden | Presentation::Tucked) || delta == 0 {
             return Vec::new();
         }
         let Some(m) = self.media.as_mut().filter(|m| m.can_seek && m.duration > 0.0) else {
@@ -1653,7 +1683,7 @@ impl App {
         let next = if matches!(self.presentation, Presentation::Expanded(_)) {
             None
         } else {
-            self.expand_target(in_bubble)
+            self.expand_target(in_bubble, now)
         };
         self.set_expanded(next, now);
     }
@@ -1686,6 +1716,10 @@ impl App {
 
     pub fn on_move(&mut self, x: f32, y: f32, now: f64) -> Vec<Effect> {
         let mut effects = Vec::new();
+        if self.click_through() {
+            return effects;
+        }
+        self.peek_until = None;
         if self.log_changes && !self.hovering {
             println!("[{now:7.3}] hover masuk ({x:.0}, {y:.0})");
         }
@@ -1710,23 +1744,34 @@ impl App {
                 self.presentation,
                 Presentation::Compact(_) | Presentation::Split { .. }
             );
-        if let Some(p) = &mut self.press
-            && self.scrub.is_none()
-            && swipeable
-        {
-            let (dx, dy) = (x - p.start_x, y - p.start_y);
-            let start = if p.touch { TOUCH_SLOP } else { DRAG_START };
-            if !p.dragging && dx.abs() > start && (!p.touch || dx.abs() > dy.abs()) {
-                p.dragging = true;
+        let drag = self
+            .press
+            .as_ref()
+            .filter(|_| self.scrub.is_none())
+            .and_then(|p| {
+                let (dx, dy) = (x - p.start_x, y - p.start_y);
+                let start = if p.touch { TOUCH_SLOP } else { DRAG_START };
+                p.drag.or_else(|| {
+                    if self.lifts(p, dx, y) {
+                        Some(Drag::Lift)
+                    } else if swipeable && dx.abs() > start && (!p.touch || dx.abs() > dy.abs()) {
+                        Some(Drag::Side)
+                    } else {
+                        None
+                    }
+                })
+            });
+        if let (Some(drag), Some(p)) = (drag, &mut self.press) {
+            if p.drag.replace(drag).is_none() {
                 p.long_fired = true;
                 self.shape.set_pressed(false, now, &self.motion);
-                effects.push(Effect::Capture(true));
             }
-            if p.dragging {
-                self.shape.set_drag(dx);
-                self.dirty = true;
-                return effects;
+            match drag {
+                Drag::Side => self.shape.set_drag(x - p.start_x),
+                Drag::Lift => self.shape.set_lift(y - p.start_y),
             }
+            self.dirty = true;
+            return effects;
         }
         if let Some(p) = &mut self.press
             && p.touch
@@ -1738,6 +1783,16 @@ impl App {
             p.long_fired = true;
             self.shape.set_pressed(false, now, &self.motion);
             self.dirty = true;
+        }
+        // Mouse tertangkap selama tombolnya ditekan: di luar island klik dan tahan batal.
+        let outside = self.scrub.is_none() && !self.inside(x, y, now);
+        if let Some(p) = self.press.as_mut().filter(|p| !p.touch && outside) {
+            p.long_fired = true;
+            self.shape.set_pressed(false, now, &self.motion);
+            self.shape.set_hover(false, now, &self.motion);
+            self.hovering = false;
+            self.dirty = true;
+            return effects;
         }
         if !self.hovering {
             self.hovering = true;
@@ -1757,12 +1812,14 @@ impl App {
     }
 
     /// Jari atau pena pada island: ketuk, tahan, geser ke samping (sembunyikan aktivitas), geser ke
-    /// atas (tutup). `x`/`y` dalam DIP kanvas.
+    /// atas (tutup kartu, lalu sembunyikan island). `x`/`y` dalam DIP kanvas.
     pub fn on_touch(&mut self, phase: TouchPhase, x: f32, y: f32, now: f64, unix_now: f64) -> Vec<Effect> {
         let mut effects = Vec::new();
         match phase {
+            TouchPhase::Down if self.click_through() => self.peek(now),
             TouchPhase::Down => {
                 self.collapse_at = None;
+                self.peek_until = None;
                 // Banner tidak hilang selagi disentuh; tanpa pembesaran hover milik mouse.
                 self.hovering = true;
                 effects = self.on_down(Button::Left, x, y, now);
@@ -1774,23 +1831,12 @@ impl App {
             TouchPhase::Move => {}
             TouchPhase::Up => {
                 let press = self.press.as_ref();
-                let up = press.is_some_and(|p| {
-                    let (dx, dy) = (x - p.start_x, y - p.start_y);
-                    p.moved && !p.dragging && dy <= -TOUCH_CLOSE && dy.abs() > dx.abs()
-                });
                 // Pil diam tidak punya isi untuk dibuka: tahan = menu (timer, stopwatch, Settings).
                 let menu = self.presentation == Presentation::Idle
-                    && press.is_some_and(|p| !p.moved && now - p.at >= LONG_PRESS);
+                    && press.is_some_and(|p| !p.moved && p.drag.is_none() && now - p.at >= LONG_PRESS);
                 effects = self.on_up(Button::Left, x, y, now, unix_now);
                 if menu {
                     effects.push(Effect::ContextMenu { touch: true });
-                }
-                if up && !self.ringing_open() {
-                    match self.presentation {
-                        Presentation::Expanded(_) => self.set_expanded(None, now),
-                        Presentation::Alert(_) => self.dismiss_alert(now),
-                        _ => {}
-                    }
                 }
                 self.end_touch(now);
             }
@@ -1798,12 +1844,10 @@ impl App {
                 self.press = None;
                 self.scrub = None;
                 self.shape.set_pressed(false, now, &self.motion);
-                self.shape.release_drag(now, &self.motion);
+                self.release_drags(now);
                 self.end_touch(now);
             }
         }
-        // Jari sudah "ditangkap" Windows sejak menyentuh; SetCapture hanya untuk mouse.
-        effects.retain(|e| !matches!(e, Effect::Capture(_)));
         effects
     }
 
@@ -1811,8 +1855,21 @@ impl App {
         self.hovering = false;
         self.hovered = None;
         self.shape.set_hover(false, now, &self.motion);
-        self.collapse_after(self.config.island.auto_collapse.max(TOUCH_COLLAPSE), now);
+        let delay = self.config.island.auto_collapse.max(TOUCH_COLLAPSE);
+        self.collapse_after(delay, now);
+        self.leave_peek(delay, now);
         self.dirty = true;
+    }
+
+    fn release_drags(&mut self, now: f64) {
+        self.shape.release_drag(now, &self.motion);
+        self.shape.release_lift(now, &self.motion);
+    }
+
+    /// Titik ini di dalam area klik island.
+    fn inside(&self, x: f32, y: f32, now: f64) -> bool {
+        let r = self.hit_bounds(now).inflate(4.0);
+        (r.x..=r.right()).contains(&x) && y <= r.bottom() && (y >= r.y || self.reaches_edge())
     }
 
     /// Alarm timer yang berdering tetap terbuka sampai dihentikan.
@@ -1835,8 +1892,8 @@ impl App {
         if self.press.as_ref().is_some_and(|p| p.touch) {
             return;
         }
-        if self.press.as_ref().is_some_and(|p| p.dragging) {
-            self.shape.release_drag(now, &self.motion);
+        if self.press.as_ref().is_some_and(|p| p.drag.is_some()) {
+            self.release_drags(now);
         }
         self.hovering = false;
         self.hovered = None;
@@ -1846,13 +1903,13 @@ impl App {
             self.shape.set_pressed(false, now, &self.motion);
         }
         self.collapse_after(self.config.island.auto_collapse, now);
+        self.leave_peek(self.config.island.auto_collapse, now);
         self.dirty = true;
     }
 
     pub fn on_down(&mut self, button: Button, x: f32, y: f32, now: f64) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        if button != Button::Left {
-            return effects;
+        if button != Button::Left || self.click_through() {
+            return Vec::new();
         }
         self.shape.set_pressed(true, now, &self.motion);
         let hit = self.scene.hit(x, y, now);
@@ -1869,47 +1926,49 @@ impl App {
             in_bubble,
             start_x: x,
             start_y: y,
-            dragging: false,
+            drag: None,
             touch: false,
             moved: false,
         });
         if hit.map(|h| h.1) == Some(Action::MediaSeek) {
             self.scrub = self.progress_value(x, now);
-            effects.push(Effect::Capture(true));
         }
         self.dirty = true;
-        effects
+        Vec::new()
     }
 
     pub fn on_up(&mut self, button: Button, x: f32, y: f32, now: f64, unix_now: f64) -> Vec<Effect> {
         let mut effects = Vec::new();
+        if self.click_through() {
+            return effects;
+        }
         match button {
             Button::Right => effects.push(Effect::ContextMenu { touch: false }),
             Button::Middle => self.media_toggle(now, unix_now, &mut effects),
             Button::Left => {
                 self.shape.set_pressed(false, now, &self.motion);
                 let Some(press) = self.press.take() else {
-                    self.shape.release_drag(now, &self.motion);
+                    self.release_drags(now);
                     return effects;
                 };
-                if press.dragging {
-                    effects.push(Effect::Capture(false));
-                    if (x - press.start_x).abs() >= SWIPE_HIDE {
-                        self.hide_primary(now);
+                if let Some(drag) = press.drag {
+                    match drag {
+                        Drag::Side if (x - press.start_x).abs() >= SWIPE_HIDE => self.hide_primary(now),
+                        Drag::Side => {}
+                        Drag::Lift => self.end_lift(&press, y, now),
                     }
-                    self.shape.release_drag(now, &self.motion);
+                    self.release_drags(now);
                     self.dirty = true;
                     return effects;
                 }
                 if let Some(value) = self.scrub.take() {
-                    effects.push(Effect::Capture(false));
                     if let Some(m) = &mut self.media {
                         let target = value as f64 * m.duration;
                         m.position = target;
                         m.position_unix = unix_now;
                         effects.push(Effect::Media(MediaCommand::Seek(target)));
                     }
-                } else if !press.long_fired {
+                } else if !press.long_fired && self.inside(x, y, now) {
                     let still_on = self.scene.hit(x, y, now).map(|h| h.0);
                     match press.action {
                         Some(action) if still_on == press.key => {
@@ -1993,6 +2052,7 @@ impl App {
 
     pub fn on_hotkey(&mut self, key: Hotkey, now: f64) -> Vec<Effect> {
         match key {
+            Hotkey::Hide => self.toggle_tuck(now),
             Hotkey::Quit => return vec![Effect::Quit],
             Hotkey::Stopwatch => {
                 if self.stopwatch.is_some() {
@@ -2023,11 +2083,24 @@ impl App {
         }
     }
 
+    fn tuck_item(&self) -> MenuItem {
+        let s = i18n::s();
+        let text = if self.tucked() {
+            s.show_island
+        } else {
+            s.hide_island
+        };
+        MenuItem::new(
+            MENU_TUCK,
+            format!("{text}{}", Self::hint(&self.config.hotkeys.hide)),
+        )
+    }
+
     /// Menu klik kanan pada island.
     pub fn menu_items(&self) -> Vec<MenuItem> {
         let s = i18n::s();
         let keys = &self.config.hotkeys;
-        let mut items = Vec::new();
+        let mut items = vec![self.tuck_item(), MenuItem::separator()];
         if let Some(m) = &self.media {
             items.push(MenuItem::new(MENU_OPEN, i18n::open_app(&m.app_name)));
             items.push(MenuItem::new(
@@ -2108,14 +2181,7 @@ impl App {
         let s = i18n::s();
         vec![
             MenuItem::new(MENU_SETTINGS, s.settings),
-            MenuItem::new(
-                MENU_PAUSE,
-                if self.paused {
-                    s.resume_island
-                } else {
-                    s.pause_island
-                },
-            ),
+            self.tuck_item(),
             MenuItem::new(MENU_OPEN_CONFIG, s.open_config),
             MenuItem::new(MENU_AUTOSTART, s.start_with_windows).checked(self.config.general.autostart),
             MenuItem::separator(),
@@ -2153,15 +2219,7 @@ impl App {
             }),
             MENU_SETTINGS => effects.push(Effect::OpenSettings),
             MENU_OPEN_CONFIG => effects.push(Effect::OpenConfig),
-            MENU_PAUSE => {
-                self.paused = !self.paused;
-                if self.paused {
-                    self.alert = None;
-                    self.expanded = None;
-                    self.stop_send(now);
-                }
-                self.recompute(now);
-            }
+            MENU_TUCK => self.toggle_tuck(now),
             MENU_AUTOSTART => {
                 self.change_config(now, &mut effects, |c| c.general.autostart = !c.general.autostart)
             }
@@ -2189,6 +2247,7 @@ impl App {
         self.tick_swap(now);
         self.tick_externals(now);
         self.tick_send(now);
+        self.tick_tuck(now);
         if let Some((target, at)) = self.seek
             && now >= at
         {
@@ -2213,7 +2272,7 @@ impl App {
             let in_bubble = p.in_bubble;
             if !matches!(self.presentation, Presentation::Expanded(_)) {
                 self.shape.set_pressed(false, now, &self.motion);
-                self.expanded = self.expand_target(in_bubble);
+                self.expanded = self.expand_target(in_bubble, now);
             }
         }
         if let Some(t) = self.collapse_at
@@ -2292,6 +2351,9 @@ impl App {
         if let Some(t) = self.collapse_at {
             add(t);
         }
+        if let Some(t) = self.peek_until {
+            add(t);
+        }
         if let Some((t, _)) = self.swap {
             add(t);
         }
@@ -2346,7 +2408,7 @@ impl App {
             Presentation::Expanded(ActivityKind::Stopwatch) => {
                 self.stopwatch.as_ref().is_some_and(|(s, _)| s.is_running())
             }
-            Presentation::Hidden | Presentation::Alert(_) => false,
+            Presentation::Hidden | Presentation::Tucked | Presentation::Alert(_) => false,
             p if p.shows(ActivityKind::Send) => self.send_live(),
             _ => false,
         }
@@ -2479,6 +2541,14 @@ impl App {
         self.shape.geometry(now)
     }
 
+    /// Warna garis tipis: warna titik privasi bila kamera, mikrofon, atau perekam layar dipakai.
+    pub fn line_color(&self) -> Color {
+        self.privacy
+            .strongest()
+            .filter(|_| self.config.privacy.indicator)
+            .map_or(Color::LINE, view::privacy_color)
+    }
+
     /// Node yang digambar: isi yang muncul/keluar menempel ke tepi bentuk yang sedang bergerak.
     pub fn placed(&self, now: f64) -> Vec<Placed<'_>> {
         self.scene.placed_in(now, &self.shape.live_area(now))
@@ -2495,18 +2565,39 @@ impl App {
         self.swap.is_none() && b.x >= t.x && b.y >= t.y && b.right() <= t.right() && b.bottom() <= t.bottom()
     }
 
+    /// Selama transisi: gabungan bentuk awal & akhir.
+    fn hit_transition(&self, now: f64) -> Option<Rect> {
+        self.hit_transition
+            .filter(|_| self.shape.is_animating(now) && !self.shape_arrived(now))
+    }
+
+    fn hit_bounds(&self, now: f64) -> Rect {
+        self.hit_transition(now)
+            .unwrap_or_else(|| self.shape.target().bounds())
+    }
+
     /// Area klik: bentuk akhir; selama transisi, gabungan bentuk awal & akhir (jendela hit
-    /// tidak terlihat, jadi tidak perlu dipindah tiap frame).
+    /// tidak terlihat, jadi tidak perlu dipindah tiap frame). Tersembunyi: hanya sensor tepi atas,
+    /// sejak saat itu juga.
     pub fn hit_shape(&mut self, now: f64) -> HitShape {
-        if self.shape.is_animating(now)
-            && let Some(r) = self.hit_transition
-            && !self.shape_arrived(now)
-        {
+        if self.click_through() {
+            self.hit_transition = None;
+            return HitShape {
+                pill: Rect::new((CANVAS_W - EDGE_W) / 2.0, self.screen_top(), EDGE_W, LINE_H),
+                radius: 0.0,
+                bubble: None,
+                to_edge: true,
+                sensor: true,
+            };
+        }
+        let to_edge = self.reaches_edge();
+        if let Some(r) = self.hit_transition(now) {
             return HitShape {
                 pill: r,
                 radius: (r.h / 2.0).min(17.0),
                 bubble: None,
-                notch: self.shape.notch(),
+                to_edge,
+                sensor: false,
             };
         }
         self.hit_transition = None;
@@ -2515,7 +2606,8 @@ impl App {
             pill: t.pill_rect(),
             radius: (t.h / 2.0).min(t.w / 2.0).min(42.0),
             bubble: t.bubble_rect(),
-            notch: self.shape.notch(),
+            to_edge,
+            sensor: false,
         }
     }
 
@@ -2942,10 +3034,9 @@ mod multi_tests {
         app.after_frame(5.0);
         let (x, y) = app.pill_center();
         app.on_down(Button::Left, x, y, 5.0);
-        let fx = app.on_move(x + 20.0, y, 5.05);
-        assert_eq!(fx, vec![Effect::Capture(true)]);
-        let fx = app.on_up(Button::Left, x + 60.0, y, 5.1, 0.0);
-        assert_eq!(fx, vec![Effect::Capture(false)]);
+        assert!(app.on_move(x + 20.0, y, 5.05).is_empty());
+        assert!(app.geometry(5.05).shift_x > 1.0, "mengikuti kursor");
+        assert!(app.on_up(Button::Left, x + 60.0, y, 5.1, 0.0).is_empty());
         assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Stopwatch));
         // Lagu berganti → media muncul lagi.
         let mut next = media();
@@ -3340,12 +3431,8 @@ mod phase6_tests {
         assert!(app.placed(2.0).iter().all(|p| p.node.key != Key::of("bars")));
         let (x, y) = app.pill_center();
         app.on_down(Button::Left, x, y, 3.0);
-        assert!(
-            app.on_move(x + 60.0, y, 3.05)
-                .iter()
-                .all(|e| *e != Effect::Capture(true)),
-            "tidak bisa diseret"
-        );
+        app.on_move(x + 60.0, y, 3.05);
+        assert_eq!(app.geometry(3.05).shift_x, 0.0, "tidak bisa diseret");
         app.on_up(Button::Left, x + 60.0, y, 3.1, 0.0);
         app.set_fullscreen(true, 4.0);
         assert_ne!(
@@ -3360,17 +3447,10 @@ mod phase6_tests {
     }
 
     #[test]
-    fn pause_menu_hides_island_and_menus_follow_language() {
+    fn menus_follow_language() {
         let mut app = App::new(Motion::default());
         assert!(app.tray_menu_items().iter().any(|i| i.id == MENU_RESTART));
         assert_eq!(app.on_menu(MENU_RESTART, 0.0, 0.0), vec![Effect::Restart]);
-        app.on_media(Some(playing()), 0.0);
-        app.on_menu(MENU_PAUSE, 1.0, 0.0);
-        assert_eq!(app.presentation(), Presentation::Hidden);
-        app.show_alert(AlertKind::Unlocked, 1.5);
-        assert!(app.alert.is_none(), "dijeda → tanpa alert");
-        app.on_menu(MENU_PAUSE, 2.0, 0.0);
-        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
 
         std::thread::spawn(|| {
             i18n::set_lang(Lang::En);
@@ -3406,8 +3486,8 @@ mod phase6_tests {
         let (list, problems) = app.hotkeys();
         assert_eq!(
             list.len(),
-            2,
-            "quit + stopwatch (timer duplikat, expand tidak valid, debug mati)"
+            3,
+            "quit + stopwatch + hide (timer duplikat, expand tidak valid, debug mati)"
         );
         assert_eq!(problems.len(), 2);
         // Preset timer dari config → id menu.
@@ -3510,7 +3590,7 @@ mod phase7_tests {
     fn ttl_buttons_hide_and_disable_emit_events() {
         let mut app = App::new(Motion::default());
         start(&mut app, "b", island_ipc::Priority::High, 0.0).unwrap();
-        app.set_expanded(app.expand_target(false), 0.1);
+        app.set_expanded(app.expand_target(false, 0.1), 0.1);
         app.update_scene(0.1, 0.0);
         app.update_scene(1.0, 0.0);
         let button = app
@@ -3935,7 +4015,7 @@ mod touch_and_seek_tests {
         app.on_touch(TouchPhase::Down, x, y, 2.0, 0.0);
         for dx in [8.0, 30.0, 60.0] {
             let e = app.on_touch(TouchPhase::Move, x + dx, y + 2.0, 2.05, 0.0);
-            assert!(e.is_empty(), "tanpa SetCapture mouse: {e:?}");
+            assert!(e.is_empty(), "{e:?}");
         }
         app.on_touch(TouchPhase::Up, x + 60.0, y, 2.1, 0.0);
         assert_eq!(

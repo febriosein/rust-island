@@ -87,6 +87,17 @@ pub enum ClickAction {
     OpenApp,
 }
 
+/// Alert yang tetap muncul selama island disembunyikan pengguna.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HiddenAlerts {
+    /// Panggilan, alarm timer, dan baterai lemah.
+    #[default]
+    Important,
+    All,
+    None,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
@@ -131,6 +142,7 @@ pub struct Island {
     pub auto_collapse: f64,
     pub scroll_volume: bool,
     pub swipe_to_hide: bool,
+    pub alerts_when_hidden: HiddenAlerts,
 }
 
 impl Default for Island {
@@ -143,6 +155,7 @@ impl Default for Island {
             auto_collapse: 1.6,
             scroll_volume: true,
             swipe_to_hide: true,
+            alerts_when_hidden: HiddenAlerts::Important,
         }
     }
 }
@@ -318,6 +331,7 @@ impl Default for Timer {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hotkeys {
+    pub hide: String,
     pub quit: String,
     pub stopwatch: String,
     pub timer: String,
@@ -328,6 +342,7 @@ pub struct Hotkeys {
 impl Default for Hotkeys {
     fn default() -> Self {
         Self {
+            hide: "Ctrl+Alt+H".into(),
             quit: "Ctrl+Alt+Q".into(),
             stopwatch: "Ctrl+Alt+S".into(),
             timer: "Ctrl+Alt+T".into(),

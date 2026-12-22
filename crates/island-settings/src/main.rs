@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
-use island_config::{ClickAction, Config, HotkeySpec, IslandStyle, Language, TEXT_SCALE_RANGE, Toggle};
+use island_config::{
+    ClickAction, Config, HiddenAlerts, HotkeySpec, IslandStyle, Language, TEXT_SCALE_RANGE, Toggle,
+};
 use island_display::{Choice, Monitor};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::Globalization::{GetUserDefaultGeoName, GetUserDefaultUILanguage};
@@ -54,6 +56,7 @@ const PAGES: [Page; 9] = [
 /// Kolom hotkey yang sedang direkam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HotkeyField {
+    Hide,
     Quit,
     Stopwatch,
     Timer,
@@ -479,11 +482,44 @@ impl SettingsApp {
             ui,
             &mut c.island.swipe_to_hide,
             if en {
-                "Swipe the pill to hide an activity"
+                "Swipe the pill sideways to hide an activity"
             } else {
-                "Geser pil untuk menyembunyikan aktivitas"
+                "Geser pil ke samping untuk menyembunyikan aktivitas"
             },
             "",
+        );
+        ui.add_space(6.0);
+        let label = ui.label(if en {
+            "While the island is hidden, still show"
+        } else {
+            "Saat island disembunyikan, tetap tampilkan"
+        });
+        let alerts_name = |a: HiddenAlerts| match (a, en) {
+            (HiddenAlerts::Important, true) => "Important only: calls, timer alarms, low battery",
+            (HiddenAlerts::Important, false) => "Yang penting: panggilan, alarm timer, baterai lemah",
+            (HiddenAlerts::All, true) => "Everything",
+            (HiddenAlerts::All, false) => "Semua",
+            (HiddenAlerts::None, true) => "Nothing",
+            (HiddenAlerts::None, false) => "Tidak ada",
+        };
+        egui::ComboBox::from_id_salt("alerts_when_hidden")
+            .selected_text(alerts_name(c.island.alerts_when_hidden))
+            .width(340.0)
+            .show_ui(ui, |ui| {
+                for a in [HiddenAlerts::Important, HiddenAlerts::All, HiddenAlerts::None] {
+                    ui.selectable_value(&mut c.island.alerts_when_hidden, a, alerts_name(a));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.label(
+            RichText::new(if en {
+                "Swipe the pill up to hide the island. To bring it back, rest the cursor on the thin line at the top edge, then swipe down to keep it."
+            } else {
+                "Geser pil ke atas untuk menyembunyikan island. Untuk memunculkannya, diamkan kursor di garis tipis di tepi atas, lalu geser ke bawah agar menetap."
+            })
+            .weak()
+            .size(12.5),
         );
         ui.add_space(6.0);
         slider(
@@ -954,6 +990,11 @@ impl SettingsApp {
             .show(ui, |ui| {
                 for (field, id, en_text) in [
                     (
+                        HotkeyField::Hide,
+                        "Sembunyikan / tampilkan island",
+                        "Hide / show the island",
+                    ),
+                    (
                         HotkeyField::Stopwatch,
                         "Stopwatch mulai / berhenti",
                         "Start / stop stopwatch",
@@ -1018,6 +1059,7 @@ impl SettingsApp {
     fn hotkey_mut(&mut self, field: HotkeyField) -> &mut String {
         let h = &mut self.config.hotkeys;
         match field {
+            HotkeyField::Hide => &mut h.hide,
             HotkeyField::Quit => &mut h.quit,
             HotkeyField::Stopwatch => &mut h.stopwatch,
             HotkeyField::Timer => &mut h.timer,

@@ -101,6 +101,7 @@ pub enum Glyph {
     Gauge,
     /// Dua cincin bertaut (hotspot seluler, seperti iPhone).
     Hotspot,
+    ArrowUp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,7 +311,7 @@ pub fn privacy_color(kind: PrivacyKind) -> Color {
 
 fn build_shape(p: Presentation, pill: Rect, target: &ShapeTarget, vm: &ViewModel) -> Vec<Node> {
     match p {
-        Presentation::Hidden | Presentation::Idle => Vec::new(),
+        Presentation::Hidden | Presentation::Tucked | Presentation::Idle => Vec::new(),
         Presentation::Compact(kind) => compact(kind, pill, vm),
         Presentation::Split { primary, secondary } => {
             let mut nodes = compact(primary, pill, vm);
@@ -1063,6 +1064,15 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
             label(
                 &|| Key::of(("alert-notice", text)),
                 text.clone(),
+                Color::WHITE,
+                r.right() - pad,
+            ),
+        ],
+        AlertKind::TuckHint => vec![
+            icon(Glyph::ArrowUp, Color::WHITE),
+            label(
+                &|| Key::of("alert-tuck"),
+                i18n::s().tuck_hint.to_string(),
                 Color::WHITE,
                 r.right() - pad,
             ),
@@ -2047,6 +2057,7 @@ mod alert_tests {
                 forward: true,
             },
             AlertKind::Mic { muted: true },
+            AlertKind::TuckHint,
             AlertKind::OutputDevice {
                 name: "WH-1000XM4 dengan nama yang panjang sekali".into(),
                 headphones: true,

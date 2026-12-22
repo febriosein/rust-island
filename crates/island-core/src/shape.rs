@@ -24,6 +24,11 @@ pub const BUBBLE_D: f32 = 37.0;
 pub const BUBBLE_GAP: f32 = 8.0;
 const SPLIT_PILL_W: f32 = 210.0;
 const MAX_RADIUS: f32 = 40.0;
+/// Garis tipis yang tersisa saat island disembunyikan, menempel ke tepi atas layar.
+pub const LINE_W: f32 = 64.0;
+pub const LINE_H: f32 = 3.0;
+/// Lebar daerah di tepi atas yang memunculkan island: sedikit lebih lebar dari garisnya.
+pub const EDGE_W: f32 = 96.0;
 /// Tinggi tambahan per pt/dtk kecepatan lebar, dan batasnya (lihat `geometry`).
 const BULGE_PER_SPEED: f32 = 0.0026;
 const BULGE_MAX: f32 = 1.8;
@@ -96,6 +101,8 @@ pub struct ShapeTarget {
     pub alert: bool,
     /// Pil diperlebar untuk titik indikator privasi (kamera/mikrofon/layar).
     pub indicator: bool,
+    /// Garis tipis di tepi atas layar.
+    pub tucked: bool,
 }
 
 impl ShapeTarget {
@@ -108,10 +115,17 @@ impl ShapeTarget {
             expanded: false,
             alert: false,
             indicator: false,
+            tucked: false,
         };
         match p {
             Presentation::Hidden => ShapeTarget {
                 visible: false,
+                ..base
+            },
+            Presentation::Tucked => ShapeTarget {
+                w: LINE_W,
+                h: LINE_H,
+                tucked: true,
                 ..base
             },
             Presentation::Idle => base,
@@ -148,7 +162,7 @@ impl ShapeTarget {
 
     /// Tambahkan ruang titik indikator privasi (hanya untuk pil satu baris: idle/compact/split).
     pub fn with_indicator(mut self, on: bool) -> Self {
-        if on && self.visible && !self.expanded && !self.alert {
+        if on && self.visible && !self.expanded && !self.alert && !self.tucked {
             self.w += INDICATOR_W;
             self.indicator = true;
         }
@@ -162,7 +176,8 @@ impl ShapeTarget {
         } else {
             0.0
         };
-        Rect::new(CANVAS_W / 2.0 - self.w / 2.0 - shift, TOP, self.w, self.h)
+        let top = if self.tucked { 0.0 } else { TOP };
+        Rect::new(CANVAS_W / 2.0 - self.w / 2.0 - shift, top, self.w, self.h)
     }
 
     /// Persegi lingkaran kedua (mode split).
@@ -203,6 +218,11 @@ pub struct ShapeGeometry {
     pub content_scale: f32,
     /// Geseran horizontal (gesture swipe); `cx` sudah termasuk geseran ini.
     pub shift_x: f32,
+    /// Geseran vertikal: diseret ke atas/bawah, atau naik ke tepi layar menjadi garis. `cy` sudah
+    /// termasuk geseran ini.
+    pub lift: f32,
+    /// 0 = pil hitam, 1 = garis tipis (warnanya ditentukan renderer).
+    pub line: f32,
     /// Menempel ke tepi atas layar: sisi atas lurus sampai ke tepi, bukan membulat.
     pub notch: bool,
 }
@@ -236,6 +256,8 @@ pub struct ShapeAnim {
     drag: Animated,
     /// Tinggi tambahan sesaat (menyerap sampul lagu).
     swell: Animated,
+    /// Geseran vertikal (lihat [`ShapeGeometry::lift`]).
+    lift: Animated,
     notch: bool,
 }
 
@@ -253,6 +275,7 @@ impl ShapeAnim {
             press: Animated::new(1.0).with_epsilon(0.0002),
             drag: Animated::new(0.0).with_epsilon(0.01),
             swell: Animated::new(0.0),
+            lift: Animated::new(0.0),
             notch: false,
         }
     }
@@ -271,7 +294,21 @@ impl ShapeAnim {
 
     /// Gaya notch (menempel tepi atas) atau pil mengambang.
     pub fn set_notch(&mut self, on: bool) {
-        self.notch = on;
+        if self.notch != on {
+            self.notch = on;
+            // Jendelanya sendiri ikut pindah, jadi garisnya langsung di tempat yang benar.
+            self.lift.set(self.rest_lift());
+        }
+    }
+
+    /// Geseran vertikal saat diam. Garis tipis menempel ke tepi layar, yang di mode notch adalah
+    /// [`TOP`] itu sendiri.
+    fn rest_lift(&self) -> f32 {
+        if self.target.tucked && !self.notch {
+            -TOP
+        } else {
+            0.0
+        }
     }
 
     pub fn notch(&self) -> bool {
@@ -287,6 +324,10 @@ impl ShapeAnim {
     pub fn retarget(&mut self, t: ShapeTarget, now: f64, motion: &Motion) -> Spring {
         let spring = if t.expanded && !self.target.expanded {
             Spring::EXPAND
+        } else if t.tucked {
+            Spring::TUCK
+        } else if self.target.tucked {
+            Spring::UNTUCK
         } else if self.target.expanded && !t.expanded {
             Spring::COLLAPSE
         } else {
@@ -300,6 +341,20 @@ impl ShapeAnim {
     pub fn retarget_with(&mut self, t: ShapeTarget, spring: Spring, now: f64, motion: &Motion) -> Spring {
         let spring = motion.spring(spring);
         if t == self.target {
+            return spring;
+        }
+        // Gerak dikurangi: pil dan garis bertukar tempat dengan memudar, tanpa meluncur.
+        if motion.reduced && t.visible && t.tucked != self.target.tucked {
+            self.target = t;
+            self.w.set(t.w);
+            self.h.set(t.h);
+            self.split.set(if t.split { 1.0 } else { 0.0 });
+            self.lift.set(self.rest_lift());
+            for a in [&mut self.vis_scale, &mut self.hover, &mut self.press] {
+                a.set(1.0);
+            }
+            self.opacity.set(0.0);
+            self.opacity.animate_to(1.0, motion.spring(Spring::FADE), now);
             return spring;
         }
         if t.w != self.w.target() {
@@ -323,15 +378,19 @@ impl ShapeAnim {
             self.vis_scale
                 .animate_to(scale, motion.spring(Spring::RESIZE), now);
         }
-        if t.expanded {
+        if t.expanded || t.tucked {
             self.hover.animate_to(1.0, motion.spring(Spring::HOVER), now);
         }
         self.target = t;
+        let lift = self.rest_lift();
+        if lift != self.lift.target() {
+            self.lift.animate_to(lift, spring, now);
+        }
         spring
     }
 
     pub fn set_hover(&mut self, hovering: bool, now: f64, motion: &Motion) {
-        let target = if hovering && !self.target.expanded {
+        let target = if hovering && !self.target.expanded && !self.target.tucked {
             HOVER_SCALE
         } else {
             1.0
@@ -353,6 +412,20 @@ impl ShapeAnim {
         self.drag.animate_to(0.0, motion.spring(Spring::BOUNCE), now);
     }
 
+    /// Ikuti jari/kursor yang menyeret ke atas (sembunyikan) atau ke bawah, dengan efek karet.
+    pub fn set_lift(&mut self, dy: f32) {
+        let max = if dy < 0.0 { 8.0 } else { 6.0 };
+        self.lift.set(max * (dy / (max * 2.5)).tanh());
+    }
+
+    /// Lepas seretan vertikal tanpa menyembunyikan.
+    pub fn release_lift(&mut self, now: f64, motion: &Motion) {
+        let rest = self.rest_lift();
+        if rest != self.lift.target() {
+            self.lift.animate_to(rest, motion.spring(Spring::BOUNCE), now);
+        }
+    }
+
     pub fn set_pressed(&mut self, pressed: bool, now: f64, motion: &Motion) {
         if pressed {
             self.press
@@ -362,7 +435,7 @@ impl ShapeAnim {
         }
     }
 
-    fn all(&self) -> [&Animated; 9] {
+    fn all(&self) -> [&Animated; 10] {
         [
             &self.w,
             &self.h,
@@ -373,6 +446,7 @@ impl ShapeAnim {
             &self.press,
             &self.drag,
             &self.swell,
+            &self.lift,
         ]
     }
 
@@ -391,6 +465,7 @@ impl ShapeAnim {
             &mut self.press,
             &mut self.drag,
             &mut self.swell,
+            &mut self.lift,
         ] {
             a.settle(now);
         }
@@ -439,13 +514,17 @@ impl ShapeAnim {
         let cx = CANVAS_W / 2.0 - shift + shift_x;
         // Pil mengambang membengkak ke atas dan ke bawah; notch hanya bisa ke bawah.
         let rise = if self.notch { 0.0 } else { swell / 2.0 * scale };
-        let cy = TOP + hh - rise;
+        // Pantulan pegas tidak boleh mendorong sisi atas melewati tepi layar.
+        let lift = self.lift.value(now).max(rise - TOP);
+        let cy = TOP + hh - rise + lift;
         // Kapsul selama pendek; saat tinggi radius dibatasi agar sudut tetap terlihat "kontinu".
         let radius = hh.min(hw).min(MAX_RADIUS);
+        // Lingkaran kedua ikut mengempis bersama pil yang menjadi garis.
+        let slim = ((base_h - LINE_H) / (30.0 - LINE_H)).clamp(0.0, 1.0);
         let bubble = (p > 0.001).then(|| {
-            let r = BUBBLE_D / 2.0 * scale;
+            let r = BUBBLE_D / 2.0 * scale * slim;
             let offset = -r + p * (BUBBLE_GAP + 2.0 * r);
-            (cx + hw + offset, TOP + r, r)
+            (cx + hw + offset, TOP + r + lift, r)
         });
 
         ShapeGeometry {
@@ -459,6 +538,9 @@ impl ShapeAnim {
             opacity: self.opacity.value(now).clamp(0.0, 1.0),
             content_scale: scale,
             shift_x,
+            lift,
+            // Berubah warna di ujung gerakan saja, saat bentuknya sudah hampir setipis garis.
+            line: ((LINE_H * 4.0 - h) / (LINE_H * 3.0)).clamp(0.0, 1.0),
             notch: self.notch,
         }
     }
@@ -588,6 +670,79 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn tucking_leaves_a_thin_line_at_the_screen_edge() {
+        let motion = Motion::default();
+        let split = ShapeTarget::for_presentation(Presentation::Split {
+            primary: ActivityKind::Media,
+            secondary: ActivityKind::Timer,
+        });
+        let line = ShapeTarget::for_presentation(Presentation::Tucked);
+        assert_eq!(
+            line.with_indicator(true),
+            line,
+            "garis tidak melebar untuk titik privasi"
+        );
+        for notch in [false, true] {
+            let edge = if notch { TOP } else { 0.0 };
+            let mut anim = ShapeAnim::new(split);
+            anim.set_notch(notch);
+            let rest = anim.geometry(0.0);
+            assert_eq!((rest.line, rest.lift), (0.0, 0.0));
+            anim.set_lift(-30.0); // sedang diseret ke atas
+            anim.retarget(line, 0.0, &motion);
+            for i in 0..200 {
+                let g = anim.geometry(i as f64 * 0.005);
+                let b = g.bounds();
+                assert!(b.y >= -1e-3 && g.hh > 0.0, "{b:?}");
+                // Lingkaran kedua tidak tertinggal besar di samping garis.
+                if g.hh < 4.0 {
+                    assert!(g.bubble.is_none_or(|(_, _, r)| r < 4.0), "{g:?}");
+                }
+            }
+            // Yang di belakang pil sudah terlihat ±0,3 dtk setelah digeser.
+            assert!(anim.geometry(0.3).pill().bottom() < edge + 8.0);
+            anim.settle(3.0);
+            let g = anim.geometry(3.0);
+            assert_eq!((g.line, g.opacity), (1.0, 1.0));
+            let p = g.pill();
+            assert_eq!((p.y, p.w, p.h), (edge, LINE_W, LINE_H));
+
+            anim.retarget(split, 3.0, &motion);
+            anim.settle(9.0);
+            assert_eq!(anim.geometry(9.0), rest, "kembali persis");
+        }
+    }
+
+    #[test]
+    fn reduced_motion_fades_instead_of_sliding() {
+        let motion = Motion { reduced: true };
+        let idle = ShapeTarget::for_presentation(Presentation::Idle);
+        let line = ShapeTarget::for_presentation(Presentation::Tucked);
+        let mut anim = ShapeAnim::new(idle);
+        for (now, t) in [(0.0, line), (1.0, idle)] {
+            anim.retarget(t, now, &motion);
+            let (first, mid) = (anim.geometry(now), anim.geometry(now + 0.08));
+            assert_eq!(first.pill(), t.pill_rect());
+            assert_eq!(mid.pill(), t.pill_rect());
+            assert!(first.opacity < 0.01 && mid.opacity > 0.05 && mid.opacity < 1.0);
+            anim.settle(now + 0.9);
+        }
+    }
+
+    #[test]
+    fn lifting_follows_the_finger_a_little_and_springs_back() {
+        let motion = Motion::default();
+        let mut anim = ShapeAnim::new(ShapeTarget::for_presentation(Presentation::Idle));
+        for (dy, range) in [(-12.0, -8.0..-3.0), (-500.0, -8.1..-7.5), (40.0, 4.0..6.1)] {
+            anim.set_lift(dy);
+            assert!(range.contains(&anim.geometry(0.0).lift), "{dy}");
+        }
+        anim.release_lift(0.0, &motion);
+        anim.settle(3.0);
+        assert_eq!(anim.geometry(3.0).lift, 0.0);
     }
 
     #[test]

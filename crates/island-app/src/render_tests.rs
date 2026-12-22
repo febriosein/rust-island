@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use island_config::{Config, IslandStyle};
 use island_core::shape::{CANVAS_H, CANVAS_W};
 use island_core::{ActivityKind, AlertKind, Motion, i18n};
+use island_providers::privacy::PrivacyState;
 
 use crate::app::App;
 use crate::demo;
@@ -71,6 +72,7 @@ impl Stage {
         self.renderer
             .render(&FrameInput {
                 shape: self.app.geometry(now),
+                line: self.app.line_color(),
                 nodes: &placed,
                 levels: Some([0.35, 0.8, 0.55, 1.0, 0.2]),
                 now,
@@ -103,6 +105,17 @@ impl Stage {
             failures.push(e);
         }
     }
+}
+
+/// Bagian tengah atas saja: garis tipis terlalu kecil untuk mengubah angka seluruh gambar.
+fn crop_top(rgb: &[u8], (w, h): (u32, u32), scale: f32) -> ((u32, u32), Vec<u8>) {
+    let (cw, ch) = ((160.0 * scale) as u32, ((40.0 * scale) as u32).min(h));
+    let x0 = (w - cw) / 2;
+    let row = |y: u32| {
+        let at = ((y * w + x0) * 3) as usize;
+        &rgb[at..at + (cw * 3) as usize]
+    };
+    ((cw, ch), (0..ch).flat_map(row).copied().collect())
 }
 
 fn golden_dir() -> PathBuf {
@@ -438,6 +451,51 @@ fn pill_scenes_match_golden_images() {
 #[test]
 fn notch_scenes_match_golden_images() {
     scenes("notch", 1.25, IslandStyle::Notch);
+}
+
+#[test]
+fn hidden_line_matches_golden_images() {
+    let mut failures = Vec::new();
+    for (prefix, scale, style) in [
+        ("pil", 1.0, IslandStyle::Pill),
+        ("pil-125", 1.25, IslandStyle::Pill),
+        ("notch-100", 1.0, IslandStyle::Notch),
+        ("notch", 1.25, IslandStyle::Notch),
+    ] {
+        let mut s = Stage::new(scale, style);
+        s.app.on_media(Some(demo::media(2, true, s.now)), s.now);
+        s.play(2.0);
+        s.app.tuck_in(s.now);
+        s.play(0.3);
+        if scale == 1.0 && style == IslandStyle::Pill || scale == 1.25 && style == IslandStyle::Notch {
+            s.play(0.7);
+            s.check(&format!("{prefix}-petunjuk"), &mut failures);
+        }
+        s.play(5.0);
+        let mut line = |s: &mut Stage, name: &str| {
+            let rgb = s.shot();
+            let (size, top) = crop_top(&rgb, s.size, scale);
+            if let Err(e) = compare(&format!("{prefix}-{name}"), size, &top) {
+                failures.push(e);
+            }
+        };
+        line(&mut s, "garis");
+        let camera = PrivacyState {
+            camera: vec!["Zoom".into()],
+            ..Default::default()
+        };
+        s.app.on_privacy(camera, s.now);
+        s.play(1.0);
+        line(&mut s, "garis-kamera");
+        s.app.untuck(s.now);
+        s.play(0.1);
+        line(&mut s, "garis-membuka");
+        s.play(2.0);
+        s.app.tuck_in(s.now);
+        s.play(0.1);
+        line(&mut s, "garis-menutup");
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[test]

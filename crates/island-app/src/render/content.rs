@@ -1351,6 +1351,23 @@ fn build_hud_glyphs(factory: &ID2D1Factory1, map: &mut HashMap<Glyph, GlyphGeom>
         ),
     );
 
+    map.insert(
+        Glyph::ArrowUp,
+        fill_stroke(
+            None,
+            Some((
+                lines(
+                    f,
+                    &[
+                        vec![(0.5, 0.9), (0.5, 0.12)],
+                        vec![(0.2, 0.42), (0.5, 0.12), (0.8, 0.42)],
+                    ],
+                )?,
+                0.12,
+            )),
+        ),
+    );
+
     // Num Lock: angka 1 dalam kotak.
     let frame = rrect(f, 0.08, 0.08, 0.92, 0.92, 0.18)?;
     let one = lines(

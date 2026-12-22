@@ -64,6 +64,7 @@ Tidak ingin diberi tahu? Matikan **Pengaturan → Umum → Pembaruan → Beri ta
 | Klik pil | Buka / tutup island (atau buka app musik, bila memilih mode iPhone) |
 | Tahan pil sebentar | Buka island |
 | Geser pil ke kiri/kanan | Sembunyikan aktivitas itu sementara |
+| Geser pil ke atas, atau `Ctrl+Alt+H` | [Sembunyikan island](#menyembunyikan-island) |
 | Scroll di atas island | Ubah volume (di atas timer: ±1 menit) |
 | `Shift` + scroll di atas island | Maju / mundur dalam lagu, 5 detik per langkah |
 | Klik tengah | Putar / jeda |
@@ -80,7 +81,7 @@ Tidak ingin diberi tahu? Matikan **Pengaturan → Umum → Pembaruan → Beri ta
 | Ketuk pil | Buka app musiknya (timer, stopwatch, dan lainnya: buka island) |
 | Tahan | Buka island; menutup sendiri 5 detik setelah sentuhan terakhir |
 | Geser ke samping | Sembunyikan aktivitas itu sementara |
-| Geser ke atas | Tutup island atau banner |
+| Geser ke atas | Tutup kartu atau banner; pada pil: [sembunyikan island](#menyembunyikan-island) |
 | Tahan pil yang kosong | Menu: stopwatch, timer, Pengaturan, … |
 
 Island juga muncul sendiri sebentar saat volume, brightness, mikrofon, headset, charger,
@@ -89,6 +90,25 @@ Windows dibuka dari layar kunci, saat ada notifikasi atau panggilan masuk, dan s
 kamera/mikrofon/perekam layar mulai dipakai (titik hijau, oranye, atau merah di pil). Selama
 hotspot seluler menyala, cincin hijau dan jumlah perangkat tampil di island. Saat ada game atau
 video layar penuh, island bersembunyi.
+
+## Menyembunyikan island
+
+Island menutupi tab atau tombol yang ingin Anda klik? **Geser pilnya ke atas**, seperti melemparnya keluar
+layar. Yang tersisa hanya garis tipis di tepi atas, dan semua klik di sana sampai ke app di belakangnya.
+
+| Untuk | Caranya |
+|---|---|
+| Menyembunyikan | Geser pil ke atas, `Ctrl+Alt+H`, atau klik kanan pil → **Sembunyikan island** |
+| Melihat sebentar | Diamkan kursor di garis itu, di tepi paling atas layar. Island pergi lagi setelah kursor pergi |
+| Menampilkan seterusnya | Geser pilnya ke bawah saat ia muncul, `Ctrl+Alt+H`, atau klik ikon tray |
+
+- **Panggilan, alarm timer, dan baterai lemah tetap muncul** sebentar, lalu island tersembunyi lagi. Yang lain
+  tidak. Bisa diubah menjadi semua atau tidak ada di Pengaturan → Umum.
+- Mengklik tab dengan cepat tidak memunculkan island: kursor harus diam sebentar tanpa mengklik.
+- Garisnya berwarna hijau, oranye, atau merah selama kamera, mikrofon, atau perekam layar dipakai.
+- Menyeret file ke garis membuka shelf, seperti menyeretnya ke pil.
+- Dengan jari, ketuk garisnya untuk memunculkan island selama 5 detik.
+- Setelah island atau Windows dimulai ulang, island selalu tampil lagi.
 
 ## Mengirim file ke HP
 
@@ -114,11 +134,11 @@ langsung dari laptop ke HP, tidak lewat internet, jadi kuota tidak terpakai.
 
 ## Pengaturan
 
-Buka dengan klik ikon tray, menu klik kanan → **Pengaturan…**, atau menjalankan island lagi.
+Buka dengan klik ikon tray (bila island sedang disembunyikan, klik pertama menampilkannya dulu), menu klik kanan → **Pengaturan…**, atau menjalankan island lagi.
 Semua perubahan langsung berlaku. Hal yang sering diubah:
 
 - **Umum**: bahasa, mulai bersama Windows, pemberitahuan versi baru, monitor tempat island tampil,
-  gaya, perilaku klik, waktu menutup otomatis. Bila monitor pilihan dicabut, island pindah ke monitor
+  gaya, perilaku klik, waktu menutup otomatis, yang tetap muncul saat island disembunyikan. Bila monitor pilihan dicabut, island pindah ke monitor
   utama dan kembali saat monitornya tersambung lagi.
 - **Umum → Gaya**: **pil mengambang** (seperti iPhone) atau **notch** yang menempel ke tepi atas layar.
 - **Media**: bar visualizer, sampul lagu yang terbang ke island, lama media yang dijeda tetap tampil.

@@ -13,6 +13,9 @@ fn path() -> Option<PathBuf> {
 
 pub fn encode(s: &SavedState, unix_now: f64) -> String {
     let mut out = format!("saved={unix_now:.3}\nlast_timer={}\n", s.last_timer);
+    if s.tuck_hints > 0 {
+        out += &format!("tuck_hints={}\n", s.tuck_hints);
+    }
     if let Some((duration, remaining, running)) = s.timer {
         out += &format!("timer={duration:.3};{remaining:.3};{}\n", running as u8);
     }
@@ -39,6 +42,7 @@ pub fn decode(text: &str, unix_now: f64) -> Option<(SavedState, f64)> {
         match key.trim() {
             "saved" => saved = num(0),
             "last_timer" => s.last_timer = num(0).unwrap_or(300.0),
+            "tuck_hints" => s.tuck_hints = num(0).unwrap_or(0.0) as u32,
             "timer" => {
                 if let (Some(d), Some(r), Some(run)) = (num(0), num(1), flag(2)) {
                     s.timer = Some((d, r, run));
@@ -81,6 +85,7 @@ mod tests {
             timer: Some((300.0, 123.5, true)),
             stopwatch: Some((42.25, false)),
             last_timer: 600.0,
+            tuck_hints: 2,
         };
         let (back, ago) = decode(&encode(&s, 1000.0), 1010.0).unwrap();
         assert_eq!(back, s);

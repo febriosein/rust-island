@@ -5,6 +5,8 @@ use crate::{ActivityEntry, ActivityKind, AlertSize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Presentation {
     Hidden,
+    /// Disembunyikan pengguna: tinggal garis tipis di tepi atas layar.
+    Tucked,
     Idle,
     Compact(ActivityKind),
     Split {
@@ -22,9 +24,19 @@ impl Presentation {
         match self {
             Self::Compact(k) | Self::Expanded(k) => k == kind,
             Self::Split { primary, secondary } => primary == kind || secondary == kind,
-            Self::Hidden | Self::Idle | Self::Alert(_) => false,
+            Self::Hidden | Self::Tucked | Self::Idle | Self::Alert(_) => false,
         }
     }
+}
+
+/// Seberapa terlihat island seharusnya, lepas dari isinya.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Shown,
+    /// Garis tipis; alert dan kartu yang tetap lolos muncul sebentar.
+    Tucked,
+    /// Tidak ada apa pun di layar (app layar penuh).
+    Hidden,
 }
 
 /// Urutan tampil: prioritas tertinggi dulu; jika sama, yang lebih dulu mulai tetap primer
@@ -38,10 +50,10 @@ pub fn ordered(activities: &[ActivityEntry]) -> Vec<ActivityEntry> {
 pub fn present(
     activities: &[ActivityEntry],
     expanded: Option<ActivityKind>,
-    hidden: bool,
+    visibility: Visibility,
     alert: Option<AlertSize>,
 ) -> Presentation {
-    if hidden {
+    if visibility == Visibility::Hidden {
         return Presentation::Hidden;
     }
     // Pengguna sedang berinteraksi (expanded) → alert tidak menyela.
@@ -52,6 +64,9 @@ pub fn present(
     }
     if let Some(size) = alert {
         return Presentation::Alert(size);
+    }
+    if visibility == Visibility::Tucked {
+        return Presentation::Tucked;
     }
     let list = ordered(activities);
     match list.as_slice() {
@@ -79,15 +94,15 @@ mod tests {
 
     #[test]
     fn idle_compact_split() {
-        assert_eq!(present(&[], None, false, None), Presentation::Idle);
+        assert_eq!(present(&[], None, Visibility::Shown, None), Presentation::Idle);
         let media = entry(ActivityKind::Media, Priority::Normal, 1.0);
         let sw = entry(ActivityKind::Stopwatch, Priority::Normal, 2.0);
         assert_eq!(
-            present(&[media], None, false, None),
+            present(&[media], None, Visibility::Shown, None),
             Presentation::Compact(ActivityKind::Media)
         );
         assert_eq!(
-            present(&[sw, media], None, false, None),
+            present(&[sw, media], None, Visibility::Shown, None),
             Presentation::Split {
                 primary: ActivityKind::Media,
                 secondary: ActivityKind::Stopwatch
@@ -100,7 +115,7 @@ mod tests {
         let media = entry(ActivityKind::Media, Priority::Normal, 1.0);
         let sw = entry(ActivityKind::Stopwatch, Priority::High, 5.0);
         assert_eq!(
-            present(&[media, sw], None, false, None),
+            present(&[media, sw], None, Visibility::Shown, None),
             Presentation::Split {
                 primary: ActivityKind::Stopwatch,
                 secondary: ActivityKind::Media
@@ -112,11 +127,11 @@ mod tests {
     fn expanded_requires_existing_activity() {
         let media = entry(ActivityKind::Media, Priority::Normal, 1.0);
         assert_eq!(
-            present(&[media], Some(ActivityKind::Media), false, None),
+            present(&[media], Some(ActivityKind::Media), Visibility::Shown, None),
             Presentation::Expanded(ActivityKind::Media)
         );
         assert_eq!(
-            present(&[media], Some(ActivityKind::Stopwatch), false, None),
+            present(&[media], Some(ActivityKind::Stopwatch), Visibility::Shown, None),
             Presentation::Compact(ActivityKind::Media)
         );
     }
@@ -125,8 +140,28 @@ mod tests {
     fn hidden_overrides_everything() {
         let media = entry(ActivityKind::Media, Priority::Critical, 1.0);
         assert_eq!(
-            present(&[media], Some(ActivityKind::Media), true, None),
+            present(
+                &[media],
+                Some(ActivityKind::Media),
+                Visibility::Hidden,
+                Some(AlertSize::Small)
+            ),
             Presentation::Hidden
+        );
+    }
+
+    #[test]
+    fn tucked_only_lets_cards_and_alerts_through() {
+        let media = entry(ActivityKind::Media, Priority::Critical, 1.0);
+        let p = |expanded, alert| present(&[media], expanded, Visibility::Tucked, alert);
+        assert_eq!(p(None, None), Presentation::Tucked);
+        assert_eq!(
+            p(Some(ActivityKind::Media), None),
+            Presentation::Expanded(ActivityKind::Media)
+        );
+        assert_eq!(
+            p(None, Some(AlertSize::Banner)),
+            Presentation::Alert(AlertSize::Banner)
         );
     }
 }
@@ -145,18 +180,21 @@ mod alert_tests {
         };
         let a = Some(AlertSize::Large);
         assert_eq!(
-            present(&[media], None, false, a),
+            present(&[media], None, Visibility::Shown, a),
             Presentation::Alert(AlertSize::Large)
         );
         assert_eq!(
-            present(&[], None, false, a),
+            present(&[], None, Visibility::Shown, a),
             Presentation::Alert(AlertSize::Large)
         );
         assert_eq!(
-            present(&[media], Some(ActivityKind::Media), false, a),
+            present(&[media], Some(ActivityKind::Media), Visibility::Shown, a),
             Presentation::Expanded(ActivityKind::Media)
         );
-        assert_eq!(present(&[media], None, true, a), Presentation::Hidden);
+        assert_eq!(
+            present(&[media], None, Visibility::Hidden, a),
+            Presentation::Hidden
+        );
     }
 }
 
@@ -179,7 +217,7 @@ mod queue_tests {
         let sw = e(ActivityKind::Stopwatch, Priority::Normal, 2.0);
         let timer = e(ActivityKind::Timer, Priority::Normal, 3.0);
         assert_eq!(
-            present(&[timer, sw, media], None, false, None),
+            present(&[timer, sw, media], None, Visibility::Shown, None),
             Presentation::Split {
                 primary: ActivityKind::Media,
                 secondary: ActivityKind::Stopwatch
@@ -187,7 +225,7 @@ mod queue_tests {
         );
         // Media selesai → timer yang mengantre naik.
         assert_eq!(
-            present(&[timer, sw], None, false, None),
+            present(&[timer, sw], None, Visibility::Shown, None),
             Presentation::Split {
                 primary: ActivityKind::Stopwatch,
                 secondary: ActivityKind::Timer
@@ -201,7 +239,7 @@ mod queue_tests {
         let sw = e(ActivityKind::Stopwatch, Priority::Normal, 2.0);
         let ringing = e(ActivityKind::Timer, Priority::Critical, 3.0);
         assert_eq!(
-            present(&[media, sw, ringing], None, false, None),
+            present(&[media, sw, ringing], None, Visibility::Shown, None),
             Presentation::Split {
                 primary: ActivityKind::Timer,
                 secondary: ActivityKind::Media

@@ -62,6 +62,8 @@ impl Color {
         Self { r, g, b, a }
     }
 
+    /// Garis tipis island yang disembunyikan: abu-abu yang terbaca di atas terang maupun gelap.
+    pub const LINE: Color = Color::new(0.48, 0.48, 0.5, 1.0);
     pub const WHITE: Color = Color::new(1.0, 1.0, 1.0, 1.0);
     pub const BLACK: Color = Color::new(0.0, 0.0, 0.0, 1.0);
     // Warna sistem iOS mode gelap (UIColor), sama dengan yang dipakai Dynamic Island.

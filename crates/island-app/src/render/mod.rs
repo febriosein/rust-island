@@ -13,7 +13,7 @@ use std::mem::ManuallyDrop;
 
 use anyhow::{Context, Result, anyhow};
 use island_core::view::Content;
-use island_core::{Artwork, Key, Placed, ShapeGeometry, shape};
+use island_core::{Artwork, Color, Key, Placed, ShapeGeometry, shape};
 use island_providers::audio::BANDS;
 use windows::Win32::Foundation::{HANDLE, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -68,6 +68,7 @@ struct Constants {
     bubble: [f32; 4],
     params: [f32; 4],
     extra: [f32; 4],
+    tint: [f32; 4],
     bar_color: [f32; 4],
     bar_info: [f32; 4],
     bars: [[f32; 4]; content::BAR_COUNT],
@@ -76,6 +77,8 @@ struct Constants {
 /// Semua yang dibutuhkan untuk menggambar satu frame.
 pub struct FrameInput<'a> {
     pub shape: ShapeGeometry,
+    /// Warna garis tipis saat island disembunyikan.
+    pub line: Color,
     pub nodes: &'a [Placed<'a>],
     /// Level audio; `None` = pakai animasi pengganti.
     pub levels: Option<[f32; BANDS]>,
@@ -512,7 +515,7 @@ impl Renderer {
 
         // Saat diam, bar visualizer TIDAK digambar Direct2D. Utamanya bar menjadi visual
         // DirectComposition yang dianimasikan DWM (tanpa Present); fallback: SDF di shader.
-        let steady = !f.transitioning && g.opacity > 0.999;
+        let steady = !f.transitioning && g.opacity > 0.999 && g.lift == 0.0;
         let bars_node = f.nodes.iter().find(|p| is_bars(p) && p.presence >= 0.995);
         let mut layer_bars = false;
         if let Some(layer) = &mut self.bar_layer {
@@ -578,8 +581,20 @@ impl Renderer {
                 Some((x, y, r)) => [x * s, y * s, r * s, 1.0],
                 None => [0.0; 4],
             },
-            params: [g.radius * s, g.gooey * s, 0.28, shape::SHADOW * s],
-            extra: [g.opacity, self.outline, top, shape::SHOULDER * s],
+            // Garis tipis hanya butuh bayangan tipis; bahu notch mengempis bersamanya.
+            params: [
+                g.radius * s,
+                g.gooey * s,
+                0.28,
+                shape::SHADOW * (1.0 - 0.75 * g.line) * s,
+            ],
+            extra: [
+                g.opacity,
+                self.outline,
+                top,
+                shape::SHOULDER * ((g.hh * 2.0 - shape::LINE_H) / 20.0).clamp(0.0, 1.0) * s,
+            ],
+            tint: [f.line.r * g.line, f.line.g * g.line, f.line.b * g.line, 0.0],
             bar_color,
             bar_info: [bar_count, 0.0, 0.0, 0.0],
             bars,
@@ -674,7 +689,7 @@ impl Renderer {
 
             // Pass 2: konten dipotong mengikuti bentuk pil (+ lingkaran). Layer bermask cukup
             // mahal, jadi hanya dipakai selama transisi; saat diam semua node sudah di dalam pil.
-            let clip = f.transitioning || g.opacity < 0.999;
+            let clip = f.transitioning || g.opacity < 0.999 || g.lift != 0.0;
             if !f.nodes.is_empty() && g.opacity > 0.001 {
                 d2d.SetTransform(&Matrix3x2::identity());
                 if clip {
@@ -697,7 +712,7 @@ impl Renderer {
                     let _ = ManuallyDrop::into_inner(params.geometricMask);
                 }
 
-                // Konten ikut geseran swipe (shift_x), lalu skala hover/tekan berporos di
+                // Konten ikut geseran swipe (shift_x, lift), lalu skala hover/tekan berporos di
                 // tengah-atas pil (cx sudah termasuk geseran).
                 let base = Matrix3x2::translation(g.shift_x, 0.0)
                     * Matrix3x2::scale_around(
@@ -707,7 +722,8 @@ impl Renderer {
                             x: g.cx,
                             y: shape::TOP,
                         },
-                    );
+                    )
+                    * Matrix3x2::translation(0.0, g.lift);
                 d2d.SetTransform(&base);
                 for (i, (p, list)) in f.nodes.iter().zip(&recorded).enumerate() {
                     if shader_bars && is_bars(p) {
