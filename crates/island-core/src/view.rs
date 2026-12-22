@@ -950,15 +950,17 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
             } else {
                 (i18n::s().internet.to_string(), i18n::s().disconnected, Color::RED)
             };
+            // Muat "Disconnected" (98 DIP) dan "Tersambung" (89 DIP).
+            let status_w = 104.0;
             vec![
                 icon(glyph, if *connected { Color::WHITE } else { Color::RED }),
                 label(
                     &|| Key::of(("alert-label", &title)),
                     title.clone(),
                     Color::WHITE,
-                    r.right() - pad - 84.0 - 8.0,
+                    r.right() - pad - status_w - 8.0,
                 ),
-                trailing("alert-status", status.into(), color, 84.0),
+                trailing("alert-status", status.into(), color, status_w),
             ]
         }
         AlertKind::Unlocked => {

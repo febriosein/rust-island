@@ -492,10 +492,10 @@ impl Renderer {
         Ok(())
     }
 
-    /// Angka di adegan ini: (teks, lebar alami, lebar yang tersedia).
+    /// Teks di adegan ini: (teks, lebar alami, lebar yang tersedia).
     #[cfg(test)]
-    pub fn numbers(&self, nodes: &[Placed]) -> Vec<(String, f32, f32)> {
-        self.cache.numbers(nodes)
+    pub fn texts(&self, nodes: &[Placed]) -> Vec<(String, f32, f32)> {
+        self.cache.texts(nodes)
     }
 
     /// Unggah album art ke GPU (sekali per gambar).

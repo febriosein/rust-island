@@ -369,7 +369,12 @@ fn numbers_are_never_cut_off() {
     let mut seen = Vec::new();
     for (text_scale, smallest) in [(1.0, 1.0), (TEXT_SCALE_RANGE.1, 0.7)] {
         let mut look = |s: &Stage, what: &str| {
-            for (text, natural, room) in s.renderer.numbers(&s.app.placed(s.now)) {
+            for (text, natural, room) in s.renderer.texts(&s.app.placed(s.now)) {
+                let number = text.chars().any(|c| c.is_ascii_digit())
+                    && text.chars().all(|c| c.is_ascii_digit() || "-+:,.% ".contains(c));
+                if !number {
+                    continue;
+                }
                 if natural * smallest > room {
                     problems.push(format!(
                         "{what} ×{text_scale}: \"{text}\" butuh {natural:.1}, ada {room:.1}"
@@ -440,6 +445,85 @@ fn numbers_are_never_cut_off() {
             "\"{wanted}\" tidak teruji: {seen:?}"
         );
     }
+}
+
+/// Kata status ("Tersambung", "Disconnected", …) harus tampil utuh di kedua bahasa. Hanya nama dari
+/// luar (Wi-Fi, perangkat, app) yang boleh dielipsis; di sini nama itu dibuat pendek.
+#[test]
+fn status_words_are_never_cut_off() {
+    use island_core::{LockKey, PowerMode, PrivacyKind, RadioKind};
+    let name = || "Rumah".to_string();
+    let mut alerts = vec![
+        AlertKind::LowBattery { percent: 20 },
+        AlertKind::Unlocked,
+        AlertKind::BatteryFull,
+        AlertKind::TuckHint,
+        AlertKind::Update {
+            version: "1.10.0".into(),
+            url: String::new(),
+        },
+    ];
+    for on in [true, false] {
+        alerts.extend([
+            AlertKind::Mic { muted: on },
+            AlertKind::OutputDevice {
+                name: name(),
+                headphones: on,
+            },
+            AlertKind::Power {
+                charging: on,
+                percent: Some(100),
+            },
+            AlertKind::EnergySaver { on },
+            AlertKind::Network {
+                connected: on,
+                wifi: true,
+                name: name(),
+            },
+            AlertKind::Network {
+                connected: on,
+                wifi: false,
+                name: String::new(),
+            },
+            AlertKind::Focus { active: on },
+            AlertKind::Airplane { on },
+            AlertKind::NightLight { on },
+        ]);
+        alerts.extend([LockKey::Caps, LockKey::Num].map(|key| AlertKind::KeyLock { key, on }));
+        alerts.extend([RadioKind::Bluetooth, RadioKind::Wifi].map(|kind| AlertKind::Radio { kind, on }));
+    }
+    alerts.extend(
+        [PowerMode::Efficiency, PowerMode::Balanced, PowerMode::Performance]
+            .map(|mode| AlertKind::PowerMode { mode }),
+    );
+    alerts.extend(
+        [PrivacyKind::Camera, PrivacyKind::Microphone, PrivacyKind::Screen]
+            .map(|kind| AlertKind::Privacy { kind, app: name() }),
+    );
+    let mut problems = Vec::new();
+    for (lang, language) in [
+        (i18n::Lang::Id, island_config::Language::Id),
+        (i18n::Lang::En, island_config::Language::En),
+    ] {
+        i18n::set_lang(lang);
+        for kind in &alerts {
+            let mut s = Stage::new(1.0, IslandStyle::Pill);
+            let mut config = s.app.config.clone();
+            config.general.language = language;
+            s.app.apply_config(config, 0.0);
+            s.app.show_alert(kind.clone(), s.now);
+            s.play(1.5);
+            let texts = s.renderer.texts(&s.app.placed(s.now));
+            for (text, natural, room) in texts {
+                if natural > room {
+                    problems.push(format!("\"{text}\" butuh {natural:.1}, ada {room:.1}"));
+                }
+            }
+        }
+    }
+    i18n::set_lang(i18n::Lang::Id);
+    problems.dedup();
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
 #[test]

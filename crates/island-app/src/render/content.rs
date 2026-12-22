@@ -543,15 +543,12 @@ impl ContentCache {
         })
     }
 
-    /// Angka di adegan ini: (teks, lebar alami, lebar yang tersedia).
+    /// Teks di adegan ini: (teks, lebar alami, lebar yang tersedia).
     #[cfg(test)]
-    pub fn numbers(&self, nodes: &[Placed]) -> Vec<(String, f32, f32)> {
+    pub fn texts(&self, nodes: &[Placed]) -> Vec<(String, f32, f32)> {
         let mut list = Vec::new();
         for p in nodes {
-            if let Content::Text { text, style, .. } = &p.node.content
-                && text.chars().any(|c| c.is_ascii_digit())
-                && text.chars().all(|c| c.is_ascii_digit() || "-+:,.% ".contains(c))
-            {
+            if let Content::Text { text, style, .. } = &p.node.content {
                 let (_, natural, _) = self.layout(text, *style, 0.0, Align::Leading, true).unwrap();
                 list.push((text.clone(), natural, p.node.frame.w));
             }
