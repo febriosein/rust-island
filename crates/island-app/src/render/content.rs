@@ -212,6 +212,9 @@ fn style_spec(style: TextStyle) -> StyleSpec {
     }
 }
 
+/// Angka yang tidak muat diperkecil paling jauh sampai segini.
+const MIN_NUMBER_FIT: f32 = 0.7;
+
 /// Jarak huruf dinamis Inter (dari rsms.me/inter/dynmetrics, setara tracking SF Pro): sedikit
 /// renggang di ukuran kecil, rapat di ukuran besar. Hasil dalam em.
 fn inter_tracking(size: f32) -> f32 {
@@ -522,6 +525,40 @@ impl ContentCache {
         }
     }
 
+    /// Faktor pengecilan agar angka muat selebar `w` (1 = sudah muat), seperti `minimumScaleFactor` di
+    /// iOS: waktu yang terpotong jadi "-10:…" tidak ada artinya. Teks biasa tetap memakai elipsis.
+    fn number_fit(&self, text: &str, style: TextStyle, w: f32) -> Result<f32> {
+        let f = &self.formats[&style];
+        let number = !text.is_empty() && text.chars().all(|c| c.is_ascii_digit() || "-+:,.% ".contains(c));
+        // Batas atas kasar: hampir semua angka jelas muat, jadi tidak perlu diukur.
+        let widest = text.len() as f32 * unsafe { f.format.GetFontSize() } * 0.7;
+        if !f.tnum || !number || w <= 0.0 || widest <= w {
+            return Ok(1.0);
+        }
+        let (_, natural, _) = self.layout(text, style, w, Align::Leading, true)?;
+        Ok(if natural > w {
+            (w / (natural + 0.5)).max(MIN_NUMBER_FIT)
+        } else {
+            1.0
+        })
+    }
+
+    /// Angka di adegan ini: (teks, lebar alami, lebar yang tersedia).
+    #[cfg(test)]
+    pub fn numbers(&self, nodes: &[Placed]) -> Vec<(String, f32, f32)> {
+        let mut list = Vec::new();
+        for p in nodes {
+            if let Content::Text { text, style, .. } = &p.node.content
+                && text.chars().any(|c| c.is_ascii_digit())
+                && text.chars().all(|c| c.is_ascii_digit() || "-+:,.% ".contains(c))
+            {
+                let (_, natural, _) = self.layout(text, *style, 0.0, Align::Leading, true).unwrap();
+                list.push((text.clone(), natural, p.node.frame.w));
+            }
+        }
+        list
+    }
+
     /// Gambar yang sudah diunggah ([`Self::ensure_image`]) dengan sudut membulat; belum ada → abu-abu.
     pub fn draw_artwork(&self, d2d: &ID2D1DeviceContext, id: u64, frame: Rect, corner: f32) {
         let rr = rounded(frame, corner * frame.w);
@@ -553,6 +590,27 @@ impl ContentCache {
                     align,
                     marquee,
                 } => {
+                    // Dihitung dari bingkai tujuan, jadi ukurannya tetap selama island berubah bentuk.
+                    let fit = if *marquee {
+                        1.0
+                    } else {
+                        self.number_fit(text, *style, p.node.frame.w)?
+                    };
+                    let mut before = Matrix3x2::identity();
+                    let frame = if fit < 1.0 {
+                        let w = frame.w / fit;
+                        let (x, anchor) = match align {
+                            Align::Leading => (frame.x, frame.x),
+                            Align::Center => (frame.center_x() - w / 2.0, frame.center_x()),
+                            Align::Trailing => (frame.right() - w, frame.right()),
+                        };
+                        d2d.GetTransform(&mut before);
+                        let shrink = Matrix3x2::scale_around(fit, fit, v(anchor, frame.center_y()));
+                        d2d.SetTransform(&(shrink * before));
+                        Rect::new(x, frame.y, w, frame.h)
+                    } else {
+                        frame
+                    };
                     let (layout, tw, th) = self.layout(text, *style, frame.w, *align, *marquee)?;
                     self.brush.SetColor(&d2c(self.tone(*color)));
                     let y = frame.y + (frame.h - th) / 2.0;
@@ -640,6 +698,9 @@ impl ContentCache {
                         }
                     } else {
                         d2d.DrawTextLayout(v(frame.x, y), &layout, &self.brush, TEXT_OPTIONS);
+                    }
+                    if fit < 1.0 {
+                        d2d.SetTransform(&before);
                     }
                 }
                 Content::Artwork { id, corner } => self.draw_artwork(d2d, *id, frame, *corner),

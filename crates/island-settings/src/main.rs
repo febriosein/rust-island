@@ -61,6 +61,40 @@ enum HotkeyField {
     Debug,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Recorded {
+    Cancel,
+    Keys(String),
+}
+
+/// Kombinasi sah pertama dari tombol yang ditekan pada satu frame. Ctrl/Alt/Shift sendiri juga datang
+/// sebagai tombol, kadang di frame yang sama dengan tombol utamanya: dilewati, bukan diambil.
+fn recorded(events: &[egui::Event]) -> Option<Recorded> {
+    events.iter().find_map(|e| {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers: m,
+            ..
+        } = e
+        else {
+            return None;
+        };
+        if *key == egui::Key::Escape && !m.any() {
+            return Some(Recorded::Cancel);
+        }
+        let mut text = String::new();
+        for (on, name) in [(m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")] {
+            if on {
+                text.push_str(name);
+            }
+        }
+        text.push_str(key.name());
+        let spec = HotkeySpec::parse(&text).ok().flatten()?;
+        Some(Recorded::Keys(spec.to_string()))
+    })
+}
+
 struct SettingsApp {
     path: Option<PathBuf>,
     config: Config,
@@ -240,7 +274,7 @@ impl SettingsApp {
             }
             .to_string(),
         };
-        ui.label(if en {
+        let label = ui.label(if en {
             "Show the island on"
         } else {
             "Tampilkan island di"
@@ -262,7 +296,9 @@ impl SettingsApp {
                         *value = m.id.clone();
                     }
                 }
-            });
+            })
+            .response
+            .labelled_by(label.id); // nama untuk pembaca layar
         let help = match (&choice, connected) {
             (Choice::Id(_), None) => {
                 if en {
@@ -296,7 +332,7 @@ impl SettingsApp {
     fn page_general(&mut self, ui: &mut egui::Ui) {
         let en = self.en();
         let c = &mut self.config;
-        heading(ui, if en { "Language" } else { "Bahasa" });
+        let label = heading(ui, if en { "Language" } else { "Bahasa" });
         let lang_name = |l: Language| match l {
             Language::Auto => {
                 if en {
@@ -314,7 +350,9 @@ impl SettingsApp {
                 for l in [Language::Auto, Language::Id, Language::En] {
                     ui.selectable_value(&mut c.general.language, l, lang_name(l));
                 }
-            });
+            })
+            .response
+            .labelled_by(label.id);
 
         heading(ui, if en { "Startup" } else { "Saat Windows dimulai" });
         check(
@@ -448,12 +486,13 @@ impl SettingsApp {
             "",
         );
         ui.add_space(6.0);
-        ui.label(if en {
-            "Close automatically after the cursor leaves"
-        } else {
-            "Tutup otomatis setelah kursor keluar"
-        });
-        ui.add(
+        slider(
+            ui,
+            if en {
+                "Close automatically after the cursor leaves"
+            } else {
+                "Tutup otomatis setelah kursor keluar"
+            },
             egui::Slider::new(&mut c.island.auto_collapse, 0.3..=10.0)
                 .step_by(0.1)
                 .suffix(if en { " s" } else { " dtk" }),
@@ -529,12 +568,13 @@ impl SettingsApp {
                 },
             );
             ui.add_space(6.0);
-            ui.label(if en {
-                "Keep paused media visible for"
-            } else {
-                "Media yang dijeda tetap tampil selama"
-            });
-            ui.add(
+            slider(
+                ui,
+                if en {
+                    "Keep paused media visible for"
+                } else {
+                    "Media yang dijeda tetap tampil selama"
+                },
                 egui::Slider::new(&mut c.linger, 0.0..=600.0)
                     .step_by(5.0)
                     .suffix(if en { " s" } else { " dtk" }),
@@ -679,18 +719,19 @@ impl SettingsApp {
                 },
             );
             ui.add_space(6.0);
-            ui.label(if en {
-                "Banner duration"
-            } else {
-                "Lama banner tampil"
-            });
-            ui.add(
+            slider(
+                ui,
+                if en {
+                    "Banner duration"
+                } else {
+                    "Lama banner tampil"
+                },
                 egui::Slider::new(&mut n.duration, 1.0..=30.0)
                     .step_by(0.5)
                     .suffix(if en { " s" } else { " dtk" }),
             );
 
-            heading(ui, if en { "Muted apps" } else { "App yang dibisukan" });
+            let muted = heading(ui, if en { "Muted apps" } else { "App yang dibisukan" });
             let mut remove = None;
             for (i, app) in n.muted_apps.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -708,15 +749,17 @@ impl SettingsApp {
                 n.muted_apps.remove(i);
             }
             ui.horizontal(|ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.new_muted)
-                        .hint_text(if en {
-                            "App name, e.g. Outlook"
-                        } else {
-                            "Nama app, mis. Outlook"
-                        })
-                        .desired_width(220.0),
-                );
+                let edit = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.new_muted)
+                            .hint_text(if en {
+                                "App name, e.g. Outlook"
+                            } else {
+                                "Nama app, mis. Outlook"
+                            })
+                            .desired_width(220.0),
+                    )
+                    .labelled_by(muted.id);
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.button(if en { "Add" } else { "Tambah" }).clicked() || enter)
                     && !self.new_muted.trim().is_empty()
@@ -826,7 +869,7 @@ impl SettingsApp {
             "",
         );
         ui.add_space(6.0);
-        ui.label(if en {
+        let presets = ui.label(if en {
             "Timer choices in the right-click menu (minutes)"
         } else {
             "Pilihan timer di menu klik kanan (menit)"
@@ -852,7 +895,8 @@ impl SettingsApp {
                 egui::TextEdit::singleline(&mut self.new_preset)
                     .hint_text("15")
                     .desired_width(60.0),
-            );
+            )
+            .labelled_by(presets.id);
             if ui.button(if en { "Add" } else { "Tambah" }).clicked()
                 && let Ok(m) = self.new_preset.trim().parse::<u32>()
                 && (1..=24 * 60).contains(&m)
@@ -895,33 +939,13 @@ impl SettingsApp {
         ui.add_space(6.0);
         // Rekam: kombinasi berikutnya yang ditekan.
         if let Some(field) = self.recording {
-            let pressed = ui.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-            });
-            if let Some((key, m)) = pressed {
-                if key == egui::Key::Escape && !m.any() {
+            match ui.input(|i| recorded(&i.events)) {
+                Some(Recorded::Cancel) => self.recording = None,
+                Some(Recorded::Keys(keys)) => {
+                    *self.hotkey_mut(field) = keys;
                     self.recording = None;
-                } else {
-                    let mut text = String::new();
-                    for (on, name) in [(m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")] {
-                        if on {
-                            text.push_str(name);
-                        }
-                    }
-                    text.push_str(key.name());
-                    if let Ok(Some(spec)) = HotkeySpec::parse(&text) {
-                        *self.hotkey_mut(field) = spec.to_string();
-                        self.recording = None;
-                    }
                 }
+                None => {}
             }
         }
         egui::Grid::new("hotkeys")
@@ -947,10 +971,11 @@ impl SettingsApp {
                         "FPS overlay (developer)",
                     ),
                 ] {
-                    ui.label(if en { en_text } else { id });
+                    let name = ui.label(if en { en_text } else { id });
                     let recording = self.recording == Some(field);
                     let value = self.hotkey_mut(field);
-                    ui.add_sized([180.0, 26.0], egui::TextEdit::singleline(value));
+                    ui.add_sized([180.0, 26.0], egui::TextEdit::singleline(value))
+                        .labelled_by(name.id);
                     let label = if recording {
                         if en {
                             "Press keys… (Esc)"
@@ -1052,8 +1077,9 @@ impl SettingsApp {
                 "Pengaturan → Aksesibilitas → Ukuran teks."
             },
         );
-        ui.label(if en { "Extra scale" } else { "Skala tambahan" });
-        ui.add(
+        slider(
+            ui,
+            if en { "Extra scale" } else { "Skala tambahan" },
             egui::Slider::new(&mut a.text_scale, TEXT_SCALE_RANGE.0..=TEXT_SCALE_RANGE.1)
                 .step_by(0.05)
                 .suffix("×"),
@@ -1230,10 +1256,17 @@ fn monitor_label(m: &Monitor, all: &[Monitor], en: bool) -> String {
     format!("{number}. {name} ({} × {})", m.width, m.height)
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
+fn heading(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add_space(14.0);
-    ui.label(RichText::new(text).size(15.5).strong());
+    let label = ui.label(RichText::new(text).size(15.5).strong());
     ui.add_space(2.0);
+    label
+}
+
+/// Slider dengan teks di depannya, yang juga menjadi namanya bagi pembaca layar.
+fn slider(ui: &mut egui::Ui, text: &str, slider: egui::Slider<'_>) {
+    let label = ui.label(text);
+    ui.add(slider).labelled_by(label.id);
 }
 
 /// Kotak centang + penjelasan kecil di bawahnya.
@@ -1346,8 +1379,14 @@ fn focus_existing() -> bool {
 
 fn main() -> eframe::Result {
     let _single = unsafe { CreateMutexW(None, true, w!("Local\\DynamicIsland.Settings")) };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && focus_existing() {
-        return Ok(());
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // Dibuka dua kali beruntun (mis. klik ganda ikon tray): jendela pertama bisa belum tampil.
+        for _ in 0..50 {
+            if focus_existing() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
     let mut app = SettingsApp::new();
     // `--page <nama>`: buka halaman tertentu (mis. dari menu island).
@@ -1390,4 +1429,37 @@ fn packaged() -> bool {
     use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
     let mut len = 0u32;
     unsafe { GetCurrentPackageFamilyName(&mut len, None) == ERROR_INSUFFICIENT_BUFFER }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn recorder_takes_the_first_valid_combination() {
+        let ctrl = egui::Modifiers::CTRL;
+        let both = ctrl | egui::Modifiers::SHIFT;
+        // Ditekan cepat: semuanya tiba di satu frame.
+        let quick = [
+            press(egui::Key::ControlLeft, ctrl),
+            press(egui::Key::ShiftLeft, both),
+            press(egui::Key::F7, both),
+        ];
+        assert_eq!(recorded(&quick), Some(Recorded::Keys("Ctrl+Shift+F7".into())));
+        // Baru Ctrl+Shift, atau huruf tanpa Ctrl/Alt/Shift: tetap menunggu.
+        assert_eq!(recorded(&quick[..2]), None);
+        assert_eq!(recorded(&[press(egui::Key::A, egui::Modifiers::NONE)]), None);
+        let esc = press(egui::Key::Escape, egui::Modifiers::NONE);
+        assert_eq!(recorded(&[esc]), Some(Recorded::Cancel));
+    }
 }

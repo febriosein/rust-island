@@ -681,11 +681,12 @@ panggilan, indikator kamera/mikrofon, file shelf + Nearby Share, riset Focus ses
 | Focus session Windows → alert + banner dibisukan (kecuali panggilan) | ✅ (riset: API bisa dipakai) |
 | Deteksi perekaman layar | ⚠️ hanya app Windows.Graphics.Capture; DXGI duplication tidak terdeteksi |
 | File shelf: seret file ke island, thumbnail Explorer, klik buka, seret keluar | ✅ |
-| Nearby Share / panel Bagikan Windows dari shelf | ✅ (belum diuji tangan) |
+| Nearby Share / panel Bagikan Windows dari shelf | ✅ panel diuji nyata 22 Des 2026; pengiriman Nearby Share belum |
 
 Release `--demo` 86 dtk: ±5800 frame, 7–8 terlewat (terburuk 14–21 ms); 86 unit test lulus.
 Toast nyata → banner ±0,3 dtk. Belum diuji dengan aksi nyata: kamera/mic dipakai, Focus dimulai,
-drag-and-drop dari Explorer, Nearby Share, panggilan sungguhan.
+pengiriman Nearby Share, panggilan sungguhan. Daftar lengkap yang sudah dan belum diuji ada di
+[checklist](docs/uji-rilis-1.0.md).
 
 ### Fase 6 — Settings & integrasi OS (M)
 

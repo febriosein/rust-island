@@ -15,9 +15,9 @@ keamanan, dan pembaruan dipasang otomatis oleh Store.
    administrator.
 2. Installer bertanya apakah island dijalankan otomatis saat Windows dimulai (bisa diubah
    kapan saja di Settings → Umum), lalu menawarkan menjalankannya.
-3. Island muncul di Start ("Dynamic Island" dan "Dynamic Island Settings"). Hapus lewat
-   Pengaturan Windows → Aplikasi → Aplikasi terpasang → Dynamic Island. Uninstaller bertanya
-   apakah pengaturan & data juga dihapus.
+3. Island muncul di Start ("Island untuk Windows" dan "Island untuk Windows — Pengaturan"). Hapus
+   lewat Pengaturan Windows → Aplikasi → Aplikasi terpasang → Island untuk Windows. Uninstaller
+   bertanya apakah pengaturan & data juga dihapus.
 4. Menjalankan installer versi baru di atas yang lama = memperbarui; island yang sedang
    berjalan ditutup dulu.
 
@@ -38,7 +38,7 @@ Rust & Visual Studio Build Tools, lihat README).
 2. `powershell -ExecutionPolicy Bypass -File packaging\sign-msix.ps1 -Install`
    Skrip ini membuat sertifikat pengembangan, menandatangani paket, membuat Windows
    memercayai sertifikat itu (hanya di PC ini), lalu memasang paketnya.
-3. Buka **Dynamic Island** dari Start. Perintah `islandctl` juga tersedia di terminal.
+3. Buka **Island untuk Windows** dari Start. Perintah `islandctl` juga tersedia di terminal.
 
 Jangan menjalankan dua versi (installer, portable, MSIX, atau hasil build) bersamaan. Yang kedua
 hanya akan membuka Pengaturan milik yang pertama.
@@ -137,5 +137,5 @@ kembali ke pengaturan bawaan.
 ## Menghapus
 
 - Portable: klik kanan ikon tray → matikan **Mulai bersama Windows** → Keluar, lalu hapus folder.
-- MSIX: Pengaturan → Aplikasi → Dynamic Island → Uninstall.
+- MSIX: Pengaturan → Aplikasi → Island untuk Windows → Uninstall.
 - Sisa data (opsional): hapus `%APPDATA%\DynamicIsland` dan `%LOCALAPPDATA%\DynamicIsland`.

@@ -418,11 +418,17 @@ fn finite_or(v: f64, fallback: f64) -> f64 {
     if v.is_finite() { v } else { fallback }
 }
 
-/// `%APPDATA%\DynamicIsland\config.toml`, atau path di variabel lingkungan
-/// `DYNAMIC_ISLAND_CONFIG` (pengujian / beberapa profil).
+/// Config dari variabel lingkungan `DYNAMIC_ISLAND_CONFIG` (pengujian / beberapa profil).
+pub fn custom_path() -> Option<PathBuf> {
+    std::env::var_os("DYNAMIC_ISLAND_CONFIG")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+/// [`custom_path`], atau `%APPDATA%\DynamicIsland\config.toml`.
 pub fn default_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("DYNAMIC_ISLAND_CONFIG").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
+    if let Some(p) = custom_path() {
+        return Some(p);
     }
     let base = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(base).join("DynamicIsland").join("config.toml"))

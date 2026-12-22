@@ -213,6 +213,89 @@ fn scenes(prefix: &str, scale: f32, style: IslandStyle) {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// Waktu yang terpotong ("-10:…") tidak ada artinya. Lagu, stopwatch, dan timer sepanjang apa pun
+/// harus tampil utuh: di ukuran teks biasa tanpa diperkecil, di ukuran terbesar cukup diperkecil.
+#[test]
+fn numbers_are_never_cut_off() {
+    use island_config::TEXT_SCALE_RANGE;
+    const HOUR: f64 = 3600.0;
+    let mut problems = Vec::new();
+    let mut seen = Vec::new();
+    for (text_scale, smallest) in [(1.0, 1.0), (TEXT_SCALE_RANGE.1, 0.7)] {
+        let mut look = |s: &Stage, what: &str| {
+            for (text, natural, room) in s.renderer.numbers(&s.app.placed(s.now)) {
+                if natural * smallest > room {
+                    problems.push(format!(
+                        "{what} ×{text_scale}: \"{text}\" butuh {natural:.1}, ada {room:.1}"
+                    ));
+                }
+                seen.push(text);
+            }
+        };
+        for length in [225.0, 599.0, 634.0, 3599.0, 3725.0, 10.0 * HOUR] {
+            let mut s = Stage::new(1.0, IslandStyle::Pill);
+            s.renderer.set_accessibility(text_scale, false, false).unwrap();
+            let mut song = demo::media(2, true, 0.0);
+            song.duration = length;
+            song.position = 0.0;
+            s.app.on_media(Some(song), s.now);
+            s.app.set_expanded(Some(ActivityKind::Media), s.now);
+            s.play(2.0);
+            look(&s, "kartu musik");
+            s.app.set_expanded(None, s.now);
+            s.app.show_alert(
+                AlertKind::Seek {
+                    position: length - 1.0,
+                    duration: length,
+                    forward: true,
+                },
+                s.now,
+            );
+            s.play(1.0);
+            look(&s, "HUD posisi");
+        }
+        for elapsed in [59.0, 754.0, HOUR + 125.0, 10.0 * HOUR] {
+            let mut s = Stage::new(1.0, IslandStyle::Pill);
+            s.renderer.set_accessibility(text_scale, false, false).unwrap();
+            let saved = crate::app::SavedState {
+                stopwatch: Some((elapsed, true)),
+                ..Default::default()
+            };
+            s.app.restore(saved, 0.0, s.now);
+            s.play(1.0);
+            look(&s, "stopwatch di pil");
+            s.app.set_expanded(Some(ActivityKind::Stopwatch), s.now);
+            s.play(1.5);
+            look(&s, "stopwatch terbuka");
+            s.app.set_expanded(None, s.now);
+            s.app.on_media(Some(demo::media(2, true, s.now)), s.now);
+            s.play(1.5);
+            look(&s, "stopwatch di lingkaran");
+            s.app.start_timer(24.0 * HOUR, s.now);
+            s.app.set_expanded(Some(ActivityKind::Timer), s.now);
+            s.play(1.5);
+            look(&s, "timer terbuka");
+        }
+    }
+    problems.dedup();
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    // Pastikan yang panjang memang ikut terukur: kartu musik, HUD posisi, stopwatch, timer.
+    for wanted in [
+        "-10:33",
+        "-1:02:04",
+        "9:59:59",
+        "1:02:07,50",
+        "10:00:04",
+        "1:02:09",
+        "23:59:59",
+    ] {
+        assert!(
+            seen.iter().any(|t| t == wanted),
+            "\"{wanted}\" tidak teruji: {seen:?}"
+        );
+    }
+}
+
 #[test]
 fn pill_scenes_match_golden_images() {
     scenes("pil", 1.0, IslandStyle::Pill);

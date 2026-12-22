@@ -51,8 +51,9 @@
   ditangkap Windows untuk island.
 - Dibuka dari: klik kiri ikon tray, menu tray / menu island "Pengaturan…", atau menjalankan
   `island.exe` lagi saat island sudah berjalan (instance kedua mengirim `WM_APP+4` ke instance
-  pertama). Satu instance: Settings yang sudah terbuka dibawa ke depan. `--page <nama>` membuka
-  halaman tertentu. Jika `island-settings.exe` tidak ada, `config.toml` dibuka di editor.
+  pertama). Satu instance: Settings yang sudah terbuka dibawa ke depan; bila jendela pertama masih
+  dibuka (mis. klik ganda di tray), proses kedua menunggunya paling lama 5 dtk. `--page <nama>`
+  membuka halaman tertentu. Jika `island-settings.exe` tidak ada, `config.toml` dibuka di editor.
 
 ### Tray icon
 
@@ -60,14 +61,15 @@
   putih di taskbar gelap, hitam di taskbar terang (`SystemUsesLightTheme`), dibuat ulang saat
   tema berubah. Ukurannya mengikuti DPI (`SM_CXSMICON`), dan dipasang lagi saat Explorer
   dimulai ulang (`TaskbarCreated`).
-- Klik kiri = Settings. Klik kanan = menu: Pengaturan…, Jeda island (island disembunyikan,
+- Klik kiri (`NIN_SELECT`; `WM_LBUTTONUP` dari klik yang sama diabaikan) = Settings. Klik kanan = menu: Pengaturan…, Jeda island (island disembunyikan,
   alert & banner berhenti), Buka file config, Mulai bersama Windows (✓), Keluar.
 
 ### Autostart
 
 - `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, nilai `DynamicIsland` =
   `"<path>\island.exe"`. Sumber kebenarannya `general.autostart` di config; registry hanya
-  ditulis bila berbeda. Mode `--demo` / `--fake-media` tidak menyentuh registry. Test memakai
+  ditulis bila berbeda. Mode `--demo` / `--fake-media` dan config lewat `DYNAMIC_ISLAND_CONFIG`
+  tidak menyentuh registry. Test memakai
   kunci uji sendiri (`HKCU\Software\dynamicrust-test`), bukan kunci Run sungguhan. Versi MSIX
   nanti memakai StartupTask (Fase 8).
 

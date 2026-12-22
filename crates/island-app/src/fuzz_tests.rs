@@ -8,7 +8,7 @@
 use island_config::{ClickAction, Config, IslandStyle};
 use island_core::shape::{CANVAS_H, CANVAS_W};
 use island_core::view::{ExternalView, SlotView};
-use island_core::{ActivityKind, AlertKind, Color, Motion, Rect, i18n};
+use island_core::{ActivityKind, AlertKind, Color, Motion, Presentation, Rect, i18n};
 use island_providers::notifications::NotificationEvent;
 use island_providers::privacy::PrivacyState;
 use island_providers::quick::QuickEvent;
@@ -82,6 +82,8 @@ fn config(r: &mut Rng) -> Config {
     c.media.absorb = r.chance(0.8);
     c.media.linger = r.unit() * 100.0;
     c.api.enabled = r.chance(0.9);
+    c.shelf.enabled = r.chance(0.9);
+    c.hud.hotspot = r.chance(0.8);
     c.privacy.indicator = r.chance(0.7);
     c.notifications.show_content = r.chance(0.7);
     c.sanitized()
@@ -305,6 +307,20 @@ fn check(app: &mut App, now: f64, place: &str) {
             p.node
         );
     }
+    // Yang dimatikan di Pengaturan tidak pernah tampil, apa pun urutan kejadiannya.
+    let shown = |k: ActivityKind| match app.presentation() {
+        Presentation::Compact(a) | Presentation::Expanded(a) => a == k,
+        Presentation::Split { primary, secondary } => primary == k || secondary == k,
+        _ => false,
+    };
+    let c = &app.config;
+    assert!(
+        (c.media.enabled || !shown(ActivityKind::Media))
+            && (c.shelf.enabled || !shown(ActivityKind::Shelf))
+            && (c.hud.hotspot || !shown(ActivityKind::Hotspot)),
+        "{place}: {:?} padahal dimatikan",
+        app.presentation()
+    );
     assert!(
         app.next_deadline(now).is_none_or(f64::is_finite),
         "{place}: jadwal"

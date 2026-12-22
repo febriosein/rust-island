@@ -4,8 +4,10 @@
 //! daftar notifikasi mahal (±17 ms per panggilan, tetap walau isinya sedikit), jadi daftar
 //! hanya dibaca saat jendela toast Windows (`CoreWindow` "New notification" milik
 //! ShellExperienceHost) muncul atau berubah — dipantau dengan WinEvent hook yang dibatasi ke
-//! proses itu. Hanya notifikasi baru (belum pernah terlihat, dibuat < 15 dtk lalu) yang
-//! diteruskan; notifikasi yang masuk diam-diam (banner dimatikan, Focus/DND) tidak dibuat
+//! proses itu. Toast yang datang selagi toast lain masih tampil tidak memicu event apa pun:
+//! Windows mengantrekannya, kadang puluhan detik. Karena itu, selama jendela toast terlihat,
+//! daftar dibaca berkala. Hanya notifikasi baru (belum pernah terlihat, dibuat < 15 dtk lalu)
+//! yang diteruskan; notifikasi yang masuk diam-diam (banner dimatikan, Focus/DND) tidak dibuat
 //! banner. Tanpa ShellExperienceHost, fallback ke polling tiap 3 dtk.
 //! Privasi: isi notifikasi hanya ditampilkan, tidak disimpan atau dicatat di log.
 
@@ -23,6 +25,7 @@ use windows::UI::Notifications::Management::{
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -36,10 +39,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINEVENT_OUTOFCONTEXT,
 };
 
-use crate::artwork;
+use crate::{artwork, files};
 
 /// Toast muncul → tunggu sebentar agar notifikasinya sudah tercatat, lalu baca daftar.
 const SETTLE: Duration = Duration::from_millis(250);
+/// Jeda baca selama jendela toast terlihat; dijarangkan bila toast bertahan lama di layar.
+const VISIBLE_POLL: Duration = Duration::from_secs(1);
+const VISIBLE_POLL_SLOW: Duration = Duration::from_secs(5);
+const VISIBLE_SLOW_AFTER: Duration = Duration::from_secs(30);
 /// Fallback tanpa ShellExperienceHost.
 const FALLBACK_POLL: Duration = Duration::from_secs(3);
 /// Periksa ulang proses ShellExperienceHost (bisa di-restart Windows).
@@ -50,6 +57,8 @@ const MAX_AGE_SECS: f64 = 15.0;
 thread_local! {
     /// Waktu WinEvent toast terakhir (diset callback hook, dibaca loop di thread yang sama).
     static TOAST_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Jendela dari WinEvent toast terakhir.
+    static TOAST_WINDOW: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +127,8 @@ fn run(notify: &dyn Fn(NotificationEvent)) -> Result<()> {
     }
     let mut next_check = Instant::now() + RECHECK_HOST;
     let mut next_poll = Instant::now() + FALLBACK_POLL;
+    // Selama jendela toast terlihat: (sejak kapan, baca berikutnya).
+    let mut visible: Option<(Instant, Instant)> = None;
     loop {
         // Tidur sampai ada WinEvent (pesan), jadwal baca daftar, atau cek ulang host.
         let now = Instant::now();
@@ -127,6 +138,9 @@ fn run(notify: &dyn Fn(NotificationEvent)) -> Result<()> {
         }
         if let Some(t) = TOAST_AT.get() {
             until = until.min(t + SETTLE);
+        }
+        if let Some((_, next)) = visible {
+            until = until.min(next);
         }
         let timeout = until
             .saturating_duration_since(now)
@@ -142,10 +156,15 @@ fn run(notify: &dyn Fn(NotificationEvent)) -> Result<()> {
         let now = Instant::now();
         let due_toast = TOAST_AT.get().is_some_and(|t| now >= t + SETTLE);
         let due_poll = host.is_none() && now >= next_poll;
-        if due_toast || due_poll {
+        let due_visible = visible.is_some_and(|(_, next)| now >= next);
+        if due_toast || due_poll || due_visible {
             TOAST_AT.set(None);
             next_poll = now + FALLBACK_POLL;
             check_new(&listener, &mut seen, &mut icons, notify);
+            visible = toast_visible().then(|| {
+                let since = visible.map_or(now, |(since, _)| since);
+                (since, now + visible_poll(now - since))
+            });
         }
         if now >= next_check {
             next_check = now + RECHECK_HOST;
@@ -154,6 +173,32 @@ fn run(notify: &dyn Fn(NotificationEvent)) -> Result<()> {
             }
         }
     }
+}
+
+/// Jeda sampai daftar dibaca lagi, bila toast sudah terlihat selama `shown`.
+fn visible_poll(shown: Duration) -> Duration {
+    if shown < VISIBLE_SLOW_AFTER {
+        VISIBLE_POLL
+    } else {
+        VISIBLE_POLL_SLOW
+    }
+}
+
+/// Apakah jendela toast terakhir masih di layar (Windows menyembunyikannya dengan cloak).
+fn toast_visible() -> bool {
+    let hwnd = TOAST_WINDOW.get();
+    let mut cloaked = 0u32;
+    !hwnd.is_invalid()
+        && unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            )
+        }
+        .is_ok()
+        && cloaked == 0
 }
 
 fn list_ids(listener: &UserNotificationListener) -> Result<HashSet<u32>> {
@@ -260,6 +305,7 @@ unsafe extern "system" fn on_event(
     let n = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
     if String::from_utf16_lossy(&class[..n]) == "Windows.UI.Core.CoreWindow" {
         TOAST_AT.set(Some(Instant::now()));
+        TOAST_WINDOW.set(hwnd);
     }
 }
 
@@ -318,7 +364,12 @@ fn build(
     let body = texts.iter().skip(1).cloned().collect::<Vec<_>>().join(" · ");
     let icon = icons
         .entry(app_id.clone())
-        .or_insert_with(|| load_logo(&display, &app_id))
+        .or_insert_with(|| {
+            let mut h = DefaultHasher::new();
+            ("notif-icon", &app_id).hash(&mut h);
+            let id = h.finish();
+            files::app_icon(&app_id, id).or_else(|| load_logo(&display, id).map(files::trim))
+        })
         .clone();
     Ok(NotificationEvent {
         id,
@@ -331,7 +382,9 @@ fn build(
     })
 }
 
-fn load_logo(display: &windows::ApplicationModel::AppDisplayInfo, app_id: &str) -> Option<Artwork> {
+/// Logo paket, cadangan bila app tidak ada di menu Start. App biasa tidak punya, dan logo app Store
+/// sering berupa ubin dengan ruang kosong lebar (ikonnya jadi sangat kecil).
+fn load_logo(display: &windows::ApplicationModel::AppDisplayInfo, id: u64) -> Option<Artwork> {
     let stream = display
         .GetLogo(Size {
             Width: 96.0,
@@ -350,9 +403,7 @@ fn load_logo(display: &windows::ApplicationModel::AppDisplayInfo, app_id: &str) 
     reader.LoadAsync(size).ok()?.join().ok()?;
     let mut bytes = vec![0u8; size as usize];
     reader.ReadBytes(&mut bytes).ok()?;
-    let mut h = DefaultHasher::new();
-    ("notif-icon", app_id).hash(&mut h);
-    artwork::decode(&bytes, h.finish()).ok()
+    artwork::decode(&bytes, id).ok()
 }
 
 #[cfg(test)]

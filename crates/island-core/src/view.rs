@@ -421,7 +421,7 @@ fn minimal(kind: ActivityKind, b: Rect, vm: &ViewModel) -> Vec<Node> {
         }
         (ActivityKind::Stopwatch, _, Some(sw)) => vec![text(
             "sw-mini",
-            b,
+            b.inflate(-2.5),
             format::clock(sw.elapsed),
             TextStyle::Mini,
             Color::ORANGE,
@@ -451,6 +451,20 @@ fn expanded(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
         (ActivityKind::Stopwatch, _, Some(sw)) => stopwatch_expanded(sw, r),
         _ => Vec::new(),
     }
+}
+
+/// Lebar kolom waktu di kiri dan kanan bar: muat sisa waktu terpanjang lagu ini ("-10:34",
+/// "-1:02:05"). Dari durasi, bukan posisi, supaya bar tidak berubah panjang selagi lagu berjalan.
+fn time_column(duration: f64) -> f32 {
+    let longest: f32 = format::remaining(0.0, duration)
+        .chars()
+        .map(|c| match c {
+            '0'..='9' => 7.7,
+            '-' => 8.2,
+            _ => 3.8,
+        })
+        .sum();
+    (longest + 1.5).max(40.0)
 }
 
 fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
@@ -495,7 +509,7 @@ fn media_expanded(m: &MediaSnapshot, r: Rect, vm: &ViewModel) -> Vec<Node> {
         let pos = vm
             .scrub
             .map_or_else(|| m.position_at(vm.now_unix), |s| s as f64 * m.duration);
-        let time_w = 40.0;
+        let time_w = time_column(m.duration);
         let bar_x = r.x + pad + time_w + 4.0;
         let bar_w = r.w - 2.0 * (pad + time_w + 4.0);
         nodes.push(text(

@@ -489,6 +489,12 @@ impl Renderer {
         Ok(())
     }
 
+    /// Angka di adegan ini: (teks, lebar alami, lebar yang tersedia).
+    #[cfg(test)]
+    pub fn numbers(&self, nodes: &[Placed]) -> Vec<(String, f32, f32)> {
+        self.cache.numbers(nodes)
+    }
+
     /// Unggah album art ke GPU (sekali per gambar).
     pub fn ensure_image(&mut self, art: &Artwork) -> Result<()> {
         self.cache.ensure_image(&self.d2d, art)

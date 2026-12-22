@@ -466,6 +466,10 @@ pub struct IslandWindows {
     hooks: Vec<HWINEVENTHOOK>,
     power: Vec<HPOWERNOTIFY>,
     hidden: bool,
+    /// App yang aktif sebelum menu atau panel Bagikan dibuka.
+    focus_from: Option<HWND>,
+    /// Panel Bagikan sudah diminta tetapi belum muncul.
+    panel_pending: bool,
 }
 
 impl IslandWindows {
@@ -616,6 +620,8 @@ impl IslandWindows {
                 hooks,
                 power,
                 hidden: true,
+                focus_from: None,
+                panel_pending: false,
             })
         }
     }
@@ -872,9 +878,52 @@ impl IslandWindows {
         }
     }
 
+    /// Aktifkan jendela island (syarat Windows untuk menu dan panel Bagikan; klik biasa tidak
+    /// mengaktifkannya) dan ingat app yang ditinggalkan.
+    fn take_focus(&mut self) {
+        unsafe {
+            let app = GetForegroundWindow();
+            if !app.is_invalid() && !is_own_window(app) {
+                self.focus_from = Some(app);
+            }
+            let _ = SetForegroundWindow(self.hit);
+        }
+    }
+
+    /// Kembalikan fokus ke app semula, kecuali pengguna sudah pindah ke jendela lain. Tanpa ini
+    /// jendela island yang tak terlihat tetap aktif dan ketikan pengguna hilang.
+    pub fn give_back_focus(&mut self) {
+        self.panel_pending = false;
+        unsafe {
+            if GetForegroundWindow() == self.hit
+                && let Some(app) = self.focus_from.take()
+                && IsWindowVisible(app).as_bool()
+                && !IsIconic(app).as_bool()
+            {
+                let _ = SetForegroundWindow(app);
+            }
+        }
+    }
+
+    /// Panggil tepat sebelum panel Bagikan diminta: Windows diam-diam mengabaikan permintaan dari
+    /// jendela yang tidak aktif.
+    pub fn prepare_share(&mut self) {
+        self.take_focus();
+        self.panel_pending = true;
+    }
+
+    /// Jendela aktif berganti: setelah panel Bagikan ditutup Windows mengaktifkan jendela island.
+    pub fn foreground_changed(&mut self) {
+        if unsafe { GetForegroundWindow() } != self.hit {
+            self.panel_pending = false;
+        } else if !self.panel_pending {
+            self.give_back_focus();
+        }
+    }
+
     /// Menu konteks di posisi kursor, atau di bawah pil bila dibuka dengan sentuhan (kursor mouse
     /// bisa berada di tempat lain).
-    pub fn popup_menu(&self, items: &[MenuItem], touch: bool) -> Option<u32> {
+    pub fn popup_menu(&mut self, items: &[MenuItem], touch: bool) -> Option<u32> {
         unsafe {
             let menu = CreatePopupMenu().ok()?;
             for item in items {
@@ -901,7 +950,7 @@ impl IslandWindows {
             } else {
                 let _ = GetCursorPos(&mut pt);
             }
-            let _ = SetForegroundWindow(self.hit);
+            self.take_focus();
             let cmd = TrackPopupMenu(
                 menu,
                 align | TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
@@ -913,6 +962,7 @@ impl IslandWindows {
             );
             let _ = PostMessageW(Some(self.hit), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
+            self.give_back_focus();
             (cmd.0 != 0).then_some(cmd.0 as u32)
         }
     }
@@ -1050,9 +1100,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_APP_TRAY => {
-                // NOTIFYICON_VERSION_4: LOWORD(lparam) = event.
+                // NOTIFYICON_VERSION_4: LOWORD(lparam) = event. WM_LBUTTONUP juga dikirim untuk klik
+                // yang sama dan sengaja diabaikan (Pengaturan akan terbuka dua kali).
                 match (lparam.0 & 0xFFFF) as u32 {
-                    NIN_SELECT | NIN_KEYSELECT | WM_LBUTTONUP => push(UiEvent::Tray(Button::Left)),
+                    NIN_SELECT | NIN_KEYSELECT => push(UiEvent::Tray(Button::Left)),
                     WM_CONTEXTMENU => push(UiEvent::Tray(Button::Right)),
                     _ => {}
                 }
@@ -1065,6 +1116,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             m if m != 0 && m == TASKBAR_CREATED.get() => {
                 push(UiEvent::TaskbarCreated);
                 LRESULT(0)
+            }
+            // Kait jendela aktif melewatkan proses sendiri.
+            WM_ACTIVATE => {
+                if wparam.0 as u32 & 0xFFFF != WA_INACTIVE {
+                    push(UiEvent::Foreground);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_APP_APPBAR if wparam.0 == ABN_FULLSCREENAPP => {
                 push(UiEvent::Foreground);

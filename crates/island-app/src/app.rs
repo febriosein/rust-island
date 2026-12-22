@@ -206,6 +206,9 @@ pub struct App {
     identity: u64,
     dirty: bool,
     media: Option<MediaSnapshot>,
+    /// Media terakhir selama `[media] enabled = false`: tidak ditampilkan, hanya diingat agar
+    /// langsung muncul bila dinyalakan lagi.
+    media_off: Option<MediaSnapshot>,
     media_since: f64,
     media_idle_since: Option<f64>,
     media_gone_since: Option<f64>,
@@ -317,6 +320,7 @@ impl App {
             identity: 0,
             dirty: true,
             media: None,
+            media_off: None,
             media_since: 0.0,
             media_idle_since: None,
             media_gone_since: None,
@@ -559,6 +563,11 @@ impl App {
         })
     }
 
+    /// Timer sedang berdering (main menghentikan suaranya begitu ini berakhir).
+    pub fn timer_ringing(&self) -> bool {
+        self.ringing_since.is_some()
+    }
+
     /// Timer habis → berdering, island terbuka sendiri; suara diulang sampai dihentikan.
     fn tick_timer(&mut self, now: f64, effects: &mut Vec<Effect>) {
         let Some((t, _)) = self.timer else { return };
@@ -765,6 +774,10 @@ impl App {
     }
 
     pub fn on_media(&mut self, snapshot: Option<MediaSnapshot>, now: f64) {
+        if !self.config.media.enabled {
+            self.media_off = snapshot;
+            return;
+        }
         let was_visible = self.media_visible(now);
         match snapshot {
             Some(mut s) => {
@@ -1176,10 +1189,14 @@ impl App {
     pub fn apply_config(&mut self, config: Config, now: f64) {
         let old = std::mem::replace(&mut self.config, config);
         let c = &self.config;
+        let media_on = c.media.enabled && !old.media.enabled;
         if !c.media.enabled {
-            self.media = None;
+            if let Some(m) = self.media.take() {
+                self.media_off = Some(m);
+            }
             self.media_gone_since = None;
             self.media_idle_since = None;
+            self.seek = None;
         }
         if !c.notifications.enabled {
             self.notification_queue.clear();
@@ -1212,6 +1229,9 @@ impl App {
             {
                 self.alert = None;
             }
+        }
+        if media_on && let Some(m) = self.media_off.take() {
+            self.on_media(Some(m), now);
         }
         self.shape
             .set_notch(self.config.island.style == IslandStyle::Notch);
@@ -1512,18 +1532,20 @@ impl App {
 
     /// Pulihkan status yang disimpan `ago` detik lalu.
     pub fn restore(&mut self, s: SavedState, ago: f64, now: f64) {
+        // Yang lebih dulu berjalan tetap di pil, yang belakangan di lingkaran (seperti sebelum ditutup).
         let ago = ago.max(0.0);
         self.last_timer = s.last_timer.max(10.0);
         if let Some((duration, remaining, running)) = s.timer {
             let left = if running { remaining - ago } else { remaining };
             // Habis saat island mati: berdering jika belum lama, selain itu dibuang.
             if left > -RING_TIMEOUT / 2.0 {
-                self.timer = Some((Countdown::restored(duration, left.max(0.0), running, now), now));
+                let since = now - (duration - left).max(0.0);
+                self.timer = Some((Countdown::restored(duration, left.max(0.0), running, now), since));
             }
         }
         if let Some((elapsed, running)) = s.stopwatch {
             let elapsed = if running { elapsed + ago } else { elapsed };
-            self.stopwatch = Some((Stopwatch::restored(elapsed, running, now), now));
+            self.stopwatch = Some((Stopwatch::restored(elapsed, running, now), now - elapsed));
         }
         self.recompute(now);
         self.dirty = true;
@@ -2497,6 +2519,62 @@ mod tests {
         assert_eq!(app.next_deadline(1.0), Some(app.config.media.linger));
         app.tick(app.config.media.linger + 0.1);
         assert_eq!(app.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn media_switch_is_respected_for_every_song() {
+        let with = |enabled: bool| {
+            let mut c = Config::default();
+            c.media.enabled = enabled;
+            c
+        };
+        let playing = |title: &str| {
+            let mut m = media(PlaybackStatus::Playing);
+            m.title = title.into();
+            Some(m)
+        };
+        // Dimatikan sejak island mulai: lagu tidak pernah tampil, juga setelah ganti lagu.
+        let mut app = App::new(Motion::default());
+        app.apply_config(with(false), 0.0);
+        app.on_media(playing("Satu"), 1.0);
+        assert_eq!(app.presentation(), Presentation::Idle);
+        app.on_media(playing("Dua"), 2.0);
+        assert_eq!(app.presentation(), Presentation::Idle);
+        assert!(app.menu_items().iter().all(|i| i.id != MENU_TOGGLE));
+        // Dinyalakan → lagu yang sedang diputar langsung tampil.
+        app.apply_config(with(true), 3.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+        assert_eq!(app.media.as_ref().map(|m| m.title.as_str()), Some("Dua"));
+        // Dimatikan saat memutar, lalu pengaturan lain berubah: tetap diam, dan tetap diingat.
+        app.apply_config(with(false), 4.0);
+        app.apply_config(with(false), 5.0);
+        assert_eq!(app.presentation(), Presentation::Idle);
+        app.apply_config(with(true), 6.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+        // Lagu berhenti selama dimatikan → tidak ada yang tampil saat dinyalakan.
+        app.apply_config(with(false), 7.0);
+        app.on_media(None, 8.0);
+        app.apply_config(with(true), 9.0);
+        assert_eq!(app.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn restart_keeps_the_order_of_timer_and_stopwatch() {
+        for timer_first in [true, false] {
+            let mut app = App::new(Motion::default());
+            if timer_first {
+                app.start_timer(300.0, 0.0);
+                app.start_stopwatch(5.0);
+            } else {
+                app.start_stopwatch(0.0);
+                app.start_timer(300.0, 5.0);
+            }
+            let before = app.presentation();
+            assert!(matches!(before, Presentation::Split { .. }));
+            let mut back = App::new(Motion::default());
+            back.restore(app.saved_state(20.0), 3.0, 0.5);
+            assert_eq!(back.presentation(), before, "timer dulu: {timer_first}");
+        }
     }
 
     #[test]

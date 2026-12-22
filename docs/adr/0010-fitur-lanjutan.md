@@ -20,12 +20,20 @@
   `Windows.UI.Core.CoreWindow` "New notification" (keduanya terlihat saat toast muncul atau
   bertumpuk). Daftar hanya dibaca 250 ms setelah event itu. Hasilnya: CPU kembali **0,42%**, dan
   banner muncul ±0,3 dtk setelah toast.
+- **Pelengkap (22 Desember 2026):** toast yang datang selagi toast lain masih tampil tidak memicu
+  event apa pun. Windows mengantrekannya, dan toast pertama bisa bertahan 20–50 dtk saat pengguna
+  tidak menyentuh PC, sehingga banner berikutnya hilang (lebih tua dari 15 dtk ketika akhirnya
+  terbaca). Karena itu, **selama jendela toast terlihat** daftar dibaca tiap 1 dtk, lalu tiap 5 dtk
+  setelah 30 dtk. Tanpa toast di layar tetap tidak ada polling.
 - Hanya notifikasi yang belum pernah terlihat dan dibuat kurang dari 15 dtk lalu yang dijadikan
   banner. Notifikasi yang masuk diam-diam (banner app dimatikan, Do Not Disturb) tidak dibuat
   banner, sama seperti di Windows. Jika ShellExperienceHost tidak ada, provider polling tiap 3 dtk;
   host dicek ulang tiap 30 dtk (restart Explorer).
-- Tampilan: banner 380×76 DIP berisi ikon app (`AppDisplayInfo.GetLogo`, dengan lonceng sebagai
-  fallback), nama app, judul, dan isi (elipsis). Durasinya 5 dtk, dan **bertahan selama kursor di
+- Tampilan: banner 380×76 DIP berisi ikon app, nama app, judul, dan isi (elipsis). Ikonnya diambil
+  dari daftar aplikasi Windows (`shell:AppsFolder\<AppUserModelId>`, sumber ikon menu Start) dan
+  tepi transparannya dipotong. `AppDisplayInfo.GetLogo` hanya cadangan: untuk app biasa (Edge,
+  Chrome, Telegram) hasilnya kosong, dan untuk app Store berupa ubin dengan ikon kecil di tengah.
+  Bila keduanya tidak ada, dipakai lonceng. Durasinya 5 dtk, dan **bertahan selama kursor di
   atasnya**. Klik banner membuka app pengirim.
 - Antrean: banner yang sedang tampil tidak disela banner lain; yang berikutnya mengantre (maksimal
   4, kedaluwarsa 30 dtk). HUD (volume, dll.) boleh menyela; banner yang tersela kembali ke depan
@@ -76,6 +84,10 @@
   → `BHID_DataObject` → `SHDoDragDrop`, salin/tautan, dengan gambar drag bawaan shell); ubin "+N"
   menyeret semua sisanya. Selama drag, loop OLE memblok UI thread. Island diam, tetapi bar DComp
   tetap beranimasi.
+- Panel Bagikan hanya muncul untuk **jendela aktif**; permintaan dari jendela lain diabaikan tanpa
+  galat. Jendela island memakai `WS_EX_NOACTIVATE`, jadi ia mengaktifkan diri dulu (`prepare_share`),
+  lalu mengembalikan fokus ke app semula setelah panel ditutup. Menu klik kanan memakai cara yang
+  sama; tanpa itu ketikan pengguna masuk ke jendela island yang tak terlihat.
 - Tombol bagikan memakai `IDataTransferManagerInterop::ShowShareUIForWindow` → panel Bagikan
   Windows (Nearby Share, email, app lain). `StorageFile` dibuat saat panel meminta data
   (`DataRequested`). Tombol ✕ / menu mengosongkan shelf (maksimal 24 file; file hanya dirujuk,
@@ -104,8 +116,9 @@
 - Nyata: toast PowerShell → banner "Windows PowerShell / Tes Dynamic Island" ±0,3 dtk kemudian
   (versi polling: ±0,7 dtk). Registry ConsentStore terbaca (6 entri riwayat webcam/mic, tidak ada
   yang aktif). Focus terbaca `false`. Drop target, provider, dan hook terdaftar tanpa error.
-- **Belum diuji dengan aksi nyata:** kamera/mic benar-benar dipakai, Focus dimulai, drag file dari
-  Explorer, drag keluar, panel Bagikan/Nearby Share, panggilan Teams/WhatsApp sungguhan.
+- **Belum diuji dengan aksi nyata:** kamera/mic benar-benar dipakai, Focus dimulai, pengiriman lewat
+  Nearby Share, panggilan Teams/WhatsApp sungguhan. Seret masuk/keluar dan panel Bagikan sudah diuji
+  dengan mouse sungguhan (22 Desember 2026, lihat `docs/uji-rilis-1.0.md`).
 
 ## Performa (release, 144 Hz)
 

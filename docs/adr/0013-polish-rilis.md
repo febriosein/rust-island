@@ -37,10 +37,14 @@
 
 ### Soak test
 
-- `tools/soak.ps1 -Minutes N`: island `--fake-media` dengan config sementara, beban terus-menerus
-  (start/update/end aktivitas API tiap ±150 ms dengan tombol, alert berkala, hot reload config
-  berkala), sambil mencatat private bytes, working set, handle, dan objek GDI/USER tiap 10 dtk ke
-  CSV. Ringkasan berisi tren per jam (regresi linear setelah 2 menit pemanasan).
+- `tools/soak.ps1 -Minutes N`: island `--fake-media` dengan beban terus-menerus (start/update/end
+  aktivitas API tiap ±150 ms dengan tombol, alert berkala, hot reload config berkala), sambil
+  mencatat private bytes, working set, handle, dan objek GDI/USER tiap 10 dtk ke CSV. Ringkasan
+  berisi tren per jam (regresi linear setelah 2 menit pemanasan).
+- Island uji punya config, folder data, dan nama pipe sendiri serta tanpa hotkey, jadi aman
+  berdampingan dengan island biasa: bebannya tidak nyasar ke sana, dan `Ctrl+Alt+Q` tidak ikut
+  menutup island uji. Bila island uji berhenti sendiri, folder datanya disimpan dan ekor log-nya
+  (alasan keluar) ditampilkan.
 - Hasil: lihat tabel di bawah. Soak 24 jam dijalankan pengguna dengan `-Minutes 1440`.
 
 ### Paket MSIX

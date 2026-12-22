@@ -47,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
     PostMessageW, QS_ALLINPUT, TranslateMessage, WM_QUIT,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use app::{App, Effect, ShelfFile, Sound};
 use args::Args;
@@ -74,6 +74,15 @@ fn play(sound: Sound) {
             }
         },
     }
+}
+
+/// Hentikan suara alarm yang sedang diputar; tanpa ini sisa berkasnya (hampir 3 dtk) tetap
+/// terdengar. Di thread sendiri: Windows menahan pemanggilnya 0,1–0,5 dtk, tepat saat island menutup.
+fn stop_sound() {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_FLAGS};
+    std::thread::spawn(|| unsafe {
+        let _ = PlaySoundW(PCWSTR::null(), None, SND_FLAGS(0));
+    });
 }
 
 /// Bangunkan UI thread dari thread provider.
@@ -119,8 +128,6 @@ fn shelf_files(paths: Vec<std::path::PathBuf>) -> Vec<ShelfFile> {
         .collect()
 }
 
-/// Terapkan config: bahasa, perilaku app, hotkey, aksesibilitas, autostart, shelf, tray.
-/// Mengembalikan masalah yang perlu dilaporkan (hotkey tidak valid / bentrok).
 /// Pindahkan island ke monitor/skala yang berlaku sekarang; renderer dibuat ulang bila ukurannya berubah.
 fn relayout(windows: &mut IslandWindows, renderer: &mut Renderer, app: &mut App) -> Result<()> {
     if windows.reposition()? {
@@ -185,6 +192,8 @@ struct ApplyMode {
     real: bool,
 }
 
+/// Terapkan config: bahasa, perilaku app, hotkey, aksesibilitas, autostart, shelf, tray.
+/// Mengembalikan masalah yang perlu dilaporkan (hotkey tidak valid / bentrok).
 fn apply_config(
     config: Config,
     mode: ApplyMode,
@@ -213,7 +222,12 @@ fn apply_config(
     apply_accessibility(app, renderer);
     dragdrop::set_enabled(app.config.shelf.enabled);
     API_ENABLED.store(app.config.api.enabled, std::sync::atomic::Ordering::Relaxed);
-    if real && let Ok(exe) = std::env::current_exe() {
+    // Config sendiri (DYNAMIC_ISLAND_CONFIG): entri autostart milik island utama tidak disentuh.
+    // Island yang dimulai Windows toh selalu memakai config biasa.
+    if real
+        && island_config::custom_path().is_none()
+        && let Ok(exe) = std::env::current_exe()
+    {
         let autostart = app.config.general.autostart;
         // MSIX: StartupTask resmi; entri Run versi portable (bila ada) dihapus agar tidak dobel.
         let packaged = system::package_family().is_some();
@@ -313,16 +327,23 @@ fn main() -> Result<()> {
     if let Some(pid) = args.restart_from {
         system::wait_for_exit(pid);
     }
-    // Satu instance saja; menjalankan island lagi membuka Settings milik yang sudah berjalan.
-    let _instance = unsafe { CreateMutexW(None, true, w!("Local\\DynamicIsland.dynamicrust")) }?;
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && !args.demo && !args.fake_media {
-        if window::signal_running_instance() {
-            println!("Island sudah berjalan — membuka Settings.");
-        } else {
-            println!("Island sudah berjalan.");
+    // Satu instance saja; menjalankan island lagi membuka Settings milik yang sudah berjalan. Mode
+    // dev (demo, media palsu) boleh berdampingan, jadi tidak ikut memegang pengunci ini.
+    let real = !args.demo && !args.fake_media;
+    let _instance = if real {
+        let mutex = unsafe { CreateMutexW(None, true, w!("Local\\DynamicIsland.dynamicrust")) }?;
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            if window::signal_running_instance() {
+                println!("Island sudah berjalan — membuka Settings.");
+            } else {
+                println!("Island sudah berjalan.");
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
+        Some(mutex)
+    } else {
+        None
+    };
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -403,7 +424,7 @@ fn main() -> Result<()> {
     // Provider media → antrean + bangunkan UI thread.
     let (media_tx, media_rx) = mpsc::channel::<Option<MediaSnapshot>>();
     let wake = windows.visual.0 as usize;
-    let media = (!args.demo && !args.fake_media).then(|| {
+    let media = real.then(|| {
         MediaProvider::spawn(move |snapshot| {
             let _ = media_tx.send(snapshot);
             unsafe {
@@ -420,7 +441,6 @@ fn main() -> Result<()> {
     let audio = AudioLevels::spawn();
 
     // Fase 5: notifikasi, indikator privasi, Focus.
-    let real = !args.demo && !args.fake_media;
     let problems = apply_config(
         config,
         ApplyMode { first: true, real },
@@ -541,9 +561,11 @@ fn main() -> Result<()> {
     // Sampul lagu yang sedang terbang ke island, dan kapan jendelanya ditutup.
     let mut flight: Option<(render::Flight, f64)> = None;
 
-    'main: loop {
+    let mut ringing = false;
+    // Alasan berhenti dicatat di log: island yang "hilang" tanpa baris ini berarti crash atau dihentikan.
+    let reason = 'main: loop {
         if !pump_messages() {
-            break;
+            break "jendela ditutup";
         }
         let now = clock.now();
         let unix = unix_now();
@@ -569,9 +591,10 @@ fn main() -> Result<()> {
                     let (cx, cy) = windows.screen_to_canvas(x, y);
                     effects.extend(app.on_touch(phase, cx, cy, now, unix));
                 }
-                UiEvent::Hotkey(Hotkey::Quit) => break 'main,
+                UiEvent::Hotkey(Hotkey::Quit) => break 'main "hotkey",
                 UiEvent::Hotkey(key) => effects.extend(app.on_hotkey(key, now)),
                 UiEvent::Foreground => {
+                    windows.foreground_changed();
                     if windows.active_monitor_changed() {
                         relayout(&mut windows, &mut renderer, &mut app)?;
                     }
@@ -724,12 +747,12 @@ fn main() -> Result<()> {
                     flight = started.or(flight);
                 }
                 if !demo::apply(step, &mut app, now, unix, &mut demo_track, &mut demo_swipe) {
-                    break 'main;
+                    break 'main "demo selesai";
                 }
             }
         }
         if exit_at.is_some_and(|t| clock.real_now() >= t) {
-            break;
+            break "--exit-after";
         }
 
         // 3. Timer, lalu efek ke dunia luar.
@@ -759,10 +782,12 @@ fn main() -> Result<()> {
                     app.on_leave(clock.now());
                 }
                 Effect::Share(paths) => {
-                    if let Some(s) = &mut shelf
-                        && let Err(e) = s.share(&paths)
-                    {
-                        eprintln!("[shelf] bagikan gagal: {e:#}");
+                    if let Some(s) = &mut shelf {
+                        windows.prepare_share();
+                        if let Err(e) = s.share(&paths) {
+                            eprintln!("[shelf] bagikan gagal: {e:#}");
+                            windows.give_back_focus();
+                        }
                     }
                 }
                 Effect::Capture(on) => windows.set_capture(on),
@@ -790,10 +815,10 @@ fn main() -> Result<()> {
                     }
                 }
                 Effect::Restart => match system::spawn_replacement() {
-                    Ok(()) => break 'main,
+                    Ok(()) => break 'main "mulai ulang dari menu",
                     Err(e) => eprintln!("[restart] gagal: {e}"),
                 },
-                Effect::Quit => break 'main,
+                Effect::Quit => break 'main "menu",
             }
         }
         let events = app.take_ipc_events();
@@ -805,6 +830,10 @@ fn main() -> Result<()> {
                 }
                 server.broadcast(event);
             }
+        }
+        // Deringan berakhir (dihentikan, diulang, kedaluwarsa) → suaranya ikut berhenti.
+        if std::mem::replace(&mut ringing, app.timer_ringing()) && !ringing {
+            stop_sound();
         }
         if app.take_state_changed() && real {
             state::save(&app.saved_state(clock.now()), unix_now());
@@ -924,7 +953,8 @@ fn main() -> Result<()> {
                 MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }
-    }
+    };
+    println!("[keluar] {reason} (unix {:.0})", unix_now());
 
     if real {
         state::save(&app.saved_state(clock.now()), unix_now());

@@ -183,31 +183,29 @@ pub fn activate(app_id: &str) {
             }
         }
     }
-    let target = HSTRING::from(format!("shell:AppsFolder\\{app_id}"));
-    unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &target,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
+    shell_open(&HSTRING::from(format!("shell:AppsFolder\\{app_id}")), "app");
 }
 
 /// Buka URI Windows (mis. `ms-settings:network-mobilehotspot`).
 pub fn open_uri(uri: &str) {
-    let target = HSTRING::from(uri);
-    unsafe {
+    shell_open(&HSTRING::from(uri), "alamat");
+}
+
+/// Buka lewat shell Windows. Kegagalan (hasil ≤ 32) dicatat tanpa menyebut targetnya.
+pub(crate) fn shell_open(target: &HSTRING, what: &str) {
+    let code = unsafe {
         ShellExecuteW(
             None,
             w!("open"),
-            &target,
+            target,
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
-        );
+        )
+    }
+    .0 as isize;
+    if code <= 32 {
+        eprintln!("[buka] {what} tidak bisa dibuka (kode {code})");
     }
 }
 

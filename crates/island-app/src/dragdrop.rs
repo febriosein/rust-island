@@ -179,7 +179,8 @@ impl Shelf {
         Ok(())
     }
 
-    /// Panel Bagikan Windows untuk file shelf (Nearby Share, email, app lain).
+    /// Panel Bagikan Windows untuk file shelf (Nearby Share, email, app lain). Jendelanya harus
+    /// aktif lebih dulu (`IslandWindows::prepare_share`).
     pub fn share(&mut self, paths: &[PathBuf]) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
