@@ -147,7 +147,7 @@ membagikan paket ke orang lain, tanda tangani dengan sertifikat code signing res
 | Scroll di atas island | Volume naik / turun (di atas timer: sisa waktu ±1 menit) |
 | `Shift` + scroll | Maju / mundur 5 detik per langkah dalam lagu |
 | Seret pil ke kiri/kanan | Sembunyikan aktivitas sementara (muncul lagi saat berubah, atau lewat menu) |
-| Seret file dari Explorer ke island | Masuk shelf; klik ubin = buka, seret ubin keluar = salin ke folder/app lain, tombol ⇪ = panel Bagikan (Nearby Share) |
+| Seret file dari Explorer ke island | Masuk shelf; klik ubin = buka, seret ubin keluar = salin ke folder/app lain, tombol ⇪ = kode QR untuk [mengirim ke HP](docs/panduan.md#mengirim-file-ke-hp) lewat Wi-Fi yang sama, atau panel Bagikan Windows |
 | Klik banner notifikasi | Buka app pengirim (kursor di atas banner menahannya) |
 | Klik kanan | Menu (buka app, putar/jeda, stopwatch, timer, sembunyikan/tampilkan aktivitas, kosongkan shelf, banner notifikasi on/off, Pengaturan, keluar) |
 | Ikon tray: klik / klik kanan | Settings / menu (Pengaturan, Jeda island, Buka file config, Mulai bersama Windows, Keluar) |
@@ -275,6 +275,8 @@ Privasi:
 - Indikator kamera/mikrofon hanya membaca catatan pemakaian Windows di registry (siapa yang sedang
   memakai); island tidak pernah membuka kamera atau mikrofon.
 - File di shelf hanya dirujuk (tidak disalin) dan hilang saat island ditutup.
+- Kirim ke HP memakai HTTP biasa di jaringan lokal (tidak dienkripsi) dan perlu izin Windows Firewall
+  sekali. Wi-Fi yang mengisolasi perangkatnya (tamu, kampus) tidak bisa dipakai; gunakan hotspot laptop.
 - Pengecekan versi baru hanya mengirim `GET` tanpa autentikasi ke
   `api.github.com/repos/febriosein/rust-island/releases/latest` dengan User-Agent generik
   `DynamicIsland` (tanpa versi, cookie, atau kredensial Windows), paling sering sekali sehari.
@@ -291,6 +293,7 @@ crates/island-display    daftar monitor & pilihan monitor (dipakai island & Sett
 crates/island-ipc        protokol API: tipe, validasi, batas (Rust murni)
 crates/island-providers  GSMTC (media), album art (WIC), level audio (WASAPI + FFT), HUD sistem,
                          notifikasi, privasi (ConsentStore), Focus, thumbnail file
+crates/island-share      kirim file ke HP: QR, server HTTP di jaringan lokal, ZIP, halaman unduh
 crates/island-app        jendela, renderer D3D11 + Direct2D, input, drag-and-drop & Bagikan,
                          penyimpanan status, config + hot reload, tray, autostart, server API,
                          cek versi baru (WinHTTP), main loop
@@ -323,3 +326,6 @@ di-embed ke `island.exe` dari `crates/island-app/assets/fonts/InterVariable.ttf`
 dan ikut masuk paket MSIX. Inter dipilih karena paling mirip SF Pro (font iPhone). SF Pro sendiri
 tidak dipakai: lisensi Apple hanya mengizinkannya untuk mockup UI di platform Apple. Bila Inter gagal
 dimuat, island kembali ke Segoe UI Variable.
+
+Kode QR dibuat dengan [`qrcodegen`](https://www.nayuki.io/page/qr-code-generator-library) (© Project
+Nayuki, lisensi MIT).

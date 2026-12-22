@@ -852,9 +852,9 @@ impl SettingsApp {
                 "Seret file ke island untuk menyimpannya sementara"
             },
             if en {
-                "Drag them out again, open them, or share with Nearby Share."
+                "Drag them out again, open them, or send them to a phone with a QR code."
             } else {
-                "Seret keluar lagi, buka, atau bagikan lewat Nearby Share."
+                "Seret keluar lagi, buka, atau kirim ke HP dengan kode QR."
             },
         );
         heading(ui, "Timer");

@@ -44,7 +44,7 @@ bahasa `id-ID` dan `en-US`, jadi Partner Center meminta listing untuk **keduanya
 | Properties → Privacy policy URL | `https://github.com/febriosein/rust-island/blob/main/docs/privasi.md` |
 | Properties → Support contact | `https://github.com/febriosein/rust-island/issues` |
 | Properties → System requirements | Windows 11 (paket: minimal 10.0.22000), x64 |
-| Age ratings | Isi kuesioner: tanpa konten buatan pengguna yang dibagikan, tanpa pembelian, tanpa komunikasi antarpengguna, tidak mengumpulkan data pribadi. Hasil yang diharapkan: semua umur (3+) |
+| Age ratings | Isi kuesioner: tanpa konten buatan pengguna yang dibagikan, tanpa pembelian, tanpa komunikasi antarpengguna, tidak mengumpulkan data pribadi. File hanya dikirim ke perangkat milik pengguna sendiri di jaringan lokal (bukan konten yang dipublikasikan). Hasil yang diharapkan: semua umur (3+) |
 
 ### Catatan untuk sertifikasi (Submission options → Notes for certification)
 
@@ -62,8 +62,14 @@ bahasa `id-ID` dan `en-US`, jadi Partner Center meminta listing untuk **keduanya
 >
 > No account or sign-in is needed. To test: launch "Island untuk Windows" and play music in any
 > media app; the pill appears at the top center. Right-click the pill or the tray icon for the
-> menu, and choose "Pengaturan/Settings" for the settings window. The Store version makes no
-> network connections.
+> menu, and choose "Pengaturan/Settings" for the settings window. The Store version
+> never connects to the internet.
+>
+> Local network use: when the user drops files on the pill and clicks the share button, the app shows
+> a QR code and serves only those files over HTTP on the local network, so the user's phone can
+> download them. The server listens only while the code is in use, on a random port and a random
+> address. Windows Firewall asks for permission the first time. To test: drop a file on the pill,
+> click the share icon, and scan the code with a phone on the same Wi-Fi.
 
 ## Listing — Bahasa Indonesia (id-ID)
 
@@ -87,13 +93,16 @@ Bluetooth & Wi-Fi, mode pesawat, lampu malam, Caps Lock, dan Focus muncul sebent
 • Hotspot seluler: tampil selama menyala, lengkap dengan jumlah perangkat.
 • Notifikasi & panggilan: banner di pil, dengan tombol angkat dan tolak untuk panggilan.
 • Indikator privasi saat kamera, mikrofon, atau perekam layar dipakai.
-• Shelf: seret file ke pil untuk disimpan sementara, lalu buka, seret keluar, atau bagikan.
+• Shelf: seret file ke pil untuk disimpan sementara, lalu buka atau seret keluar lagi.
+• Kirim ke HP: klik bagikan, pindai kode QR dengan kamera HP, dan file terunduh langsung lewat Wi-Fi
+yang sama. Tanpa kabel, tanpa app tambahan di HP.
 • Bisa diatur sepenuhnya: hotkey, perilaku klik, ukuran teks, kurangi gerakan, kontras tinggi.
 Bahasa Indonesia dan Inggris.
 • API lokal untuk app & skrip Anda sendiri (progres unduhan, build, dan lainnya).
 
 Ringan (sekitar 40–50 MB RAM, CPU ±0% saat diam) dan menyembunyikan diri saat ada game atau video
-layar penuh. Tanpa akun, tanpa iklan, tanpa telemetri; versi Store tidak terhubung ke internet.
+layar penuh. Tanpa akun, tanpa iklan, tanpa telemetri; versi Store tidak terhubung ke internet
+(kirim ke HP hanya memakai jaringan lokal).
 
 **Fitur produk** (satu per baris di Partner Center):
 - Musik dengan sampul album, visualizer, dan kontrol
@@ -102,6 +111,7 @@ layar penuh. Tanpa akun, tanpa iklan, tanpa telemetri; versi Store tidak terhubu
 - Banner notifikasi dan panggilan
 - Indikator privasi kamera dan mikrofon
 - Shelf file dengan drag & drop
+- Kirim file ke HP lewat kode QR
 - Animasi pegas yang halus, bisa dikurangi
 - Bahasa Indonesia dan Inggris
 
@@ -131,13 +141,16 @@ Bluetooth & Wi-Fi, airplane mode, night light, Caps Lock and Focus appear briefl
 • Mobile hotspot: shown while it is on, with the number of connected devices.
 • Notifications & calls: banners in the pill, with answer and decline buttons for calls.
 • Privacy indicators while the camera, microphone or screen capture is in use.
-• Shelf: drop files on the pill to keep them handy, then open, drag out or share them.
+• Shelf: drop files on the pill to keep them handy, then open or drag them out again.
+• Send to your phone: click share, scan the QR code with the phone's camera, and the files download
+directly over the same Wi-Fi. No cable and no extra app on the phone.
 • Fully configurable: hotkeys, click behavior, text size, reduced motion, high contrast.
 Indonesian and English.
 • Local API for your own apps and scripts (download progress, builds and more).
 
 Light (about 40–50 MB of RAM, ~0% CPU when idle) and it hides itself during full-screen games and
-videos. No account, no ads, no telemetry; the Store version never connects to the internet.
+videos. No account, no ads, no telemetry; the Store version never connects to the internet
+(sending to a phone uses only your local network).
 
 **Product features:**
 - Music with album art, visualizer and controls
@@ -146,6 +159,7 @@ videos. No account, no ads, no telemetry; the Store version never connects to th
 - Notification and call banners
 - Camera and microphone privacy indicators
 - File shelf with drag and drop
+- Send files to your phone with a QR code
 - Smooth spring animations, with reduced motion
 - Indonesian and English
 

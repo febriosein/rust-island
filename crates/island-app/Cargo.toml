@@ -17,6 +17,7 @@ serde_json = "1"
 island-core.workspace = true
 island-display.workspace = true
 island-providers.workspace = true
+island-share.workspace = true
 anyhow.workspace = true
 windows-core.workspace = true
 windows-collections = "0.101"
@@ -80,3 +81,4 @@ features = [
 
 [dev-dependencies]
 png = "0.18"
+rqrr = { version = "0.10", default-features = false }

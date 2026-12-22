@@ -14,7 +14,7 @@ use island_providers::privacy::PrivacyState;
 use island_providers::quick::QuickEvent;
 use island_providers::system::SystemEvent;
 
-use crate::app::{App, MENU_PAUSE, ShelfFile};
+use crate::app::{App, MENU_PAUSE, ShelfFile, test_link};
 use crate::demo;
 use crate::window::{Button, Hotkey, PowerStatus, TouchPhase};
 
@@ -99,7 +99,7 @@ fn event(app: &mut App, r: &mut Rng, now: f64) {
     ];
     let (x, y) = point(r);
     let button = r.pick(&[Button::Left, Button::Left, Button::Left, Button::Middle]);
-    match r.below(34) {
+    match r.below(37) {
         0..=2 => {
             let song = r.chance(0.85).then(|| {
                 let mut m = demo::media(r.below(3) as u32, r.chance(0.7), now);
@@ -259,6 +259,30 @@ fn event(app: &mut App, r: &mut Rng, now: f64) {
             ]);
             drop(app.on_touch(phase, x, y, now, now));
         }
+        // Kirim ke HP: kabar server datang kapan saja, juga dari pengiriman yang sudah ditutup.
+        33 => {
+            app.set_expanded(Some(ActivityKind::Shelf), now);
+            app.share_shelf(now);
+        }
+        34 | 35 => {
+            let items = r.below(4) as usize;
+            let total = r.pick(&[0, 1, 5_000_000_000]);
+            let event = match r.below(5) {
+                0 => island_share::Event::Ready(test_link("http://10.0.0.2:5000/AAAAAAAAAAAAAAAA")),
+                1 => island_share::Event::Failed(
+                    r.pick(&[island_share::Problem::NoNetwork, island_share::Problem::TooBig]),
+                ),
+                2 if r.chance(0.3) => island_share::Event::Ended,
+                _ => island_share::Event::Status(island_share::Status {
+                    opened: r.chance(0.6),
+                    blocked: r.chance(0.2),
+                    sending: r.chance(0.5).then(|| (r.below(total + 1), total)),
+                    delivered: r.below(items as u64 + 1) as usize,
+                    items,
+                }),
+            };
+            app.on_send(app.last_send().saturating_sub(r.below(2)), event, text(r), now);
+        }
         32 => {
             let id = r.below(112) as u32;
             drop((app.menu_items(), app.tray_menu_items()));
@@ -316,7 +340,7 @@ fn check(app: &mut App, now: f64, place: &str) {
     let c = &app.config;
     assert!(
         (c.media.enabled || !shown(ActivityKind::Media))
-            && (c.shelf.enabled || !shown(ActivityKind::Shelf))
+            && (c.shelf.enabled || !shown(ActivityKind::Shelf) && !shown(ActivityKind::Send))
             && (c.hud.hotspot || !shown(ActivityKind::Hotspot)),
         "{place}: {:?} padahal dimatikan",
         app.presentation()

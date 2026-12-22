@@ -97,6 +97,40 @@ fn wake_ui(hwnd: usize) {
     }
 }
 
+/// Mulai melayani `paths` untuk diunduh HP. Selain di island yang sungguhan server hanya menerima
+/// koneksi dari PC ini, dan alamatnya dicetak untuk diuji.
+fn share_to_phone(
+    id: u64,
+    paths: Vec<std::path::PathBuf>,
+    hotspot_first: bool,
+    real: bool,
+    tx: mpsc::Sender<(u64, island_share::Event, String)>,
+    wake: usize,
+) -> island_share::Session {
+    use island_share::{Event, Lang, Network, Options, Session};
+    let options = Options {
+        loopback: !real,
+        hotspot_first,
+        lang: match i18n::lang() {
+            i18n::Lang::Id => Lang::Id,
+            i18n::Lang::En => Lang::En,
+        },
+        ..Default::default()
+    };
+    Session::start(paths, options, move |event| {
+        let wifi = match &event {
+            Event::Ready(link) if link.network == Network::Wifi => island_providers::system::wifi_name(),
+            Event::Ready(link) if link.network == Network::Loopback => {
+                println!("[bagikan] {}", link.url);
+                String::new()
+            }
+            _ => String::new(),
+        };
+        let _ = tx.send((id, event, wifi));
+        wake_ui(wake);
+    })
+}
+
 /// Thumbnail shelf yang selesai dibaca di thread latar: (id file, gambar).
 static THUMBNAILS: OnceLock<(mpsc::Sender<(u64, Artwork)>, usize)> = OnceLock::new();
 
@@ -510,6 +544,9 @@ fn main() -> Result<()> {
             wake_ui(wake);
         })
     });
+    // Kirim ke HP lewat QR: server-nya hidup selama `sharing` ada.
+    let (send_tx, send_rx) = mpsc::channel::<(u64, island_share::Event, String)>();
+    let mut sharing: Option<island_share::Session> = None;
     let (thumb_tx, thumb_rx) = mpsc::channel::<(u64, Artwork)>();
     let _ = THUMBNAILS.set((thumb_tx, wake));
     stage("provider");
@@ -670,6 +707,9 @@ fn main() -> Result<()> {
         while let Ok((id, art)) = thumb_rx.try_recv() {
             app.set_shelf_icon(id, art);
         }
+        while let Ok((id, event, wifi)) = send_rx.try_recv() {
+            app.on_send(id, event, wifi, now);
+        }
         while let Ok(release) = update_rx.try_recv() {
             app.on_update(release.version, release.url, now);
         }
@@ -790,6 +830,10 @@ fn main() -> Result<()> {
                         }
                     }
                 }
+                Effect::Send { id, paths, hotspot } => {
+                    drop(sharing.take());
+                    sharing = Some(share_to_phone(id, paths, hotspot, real, send_tx.clone(), wake));
+                }
                 Effect::Capture(on) => windows.set_capture(on),
                 Effect::ContextMenu { touch } => {
                     if let Some(id) = windows.popup_menu(&app.menu_items(), touch) {
@@ -820,6 +864,9 @@ fn main() -> Result<()> {
                 },
                 Effect::Quit => break 'main "menu",
             }
+        }
+        if app.take_send_stop() {
+            drop(sharing.take());
         }
         let events = app.take_ipc_events();
         if let Some(server) = &ipc {

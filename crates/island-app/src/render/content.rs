@@ -776,7 +776,7 @@ impl ContentCache {
                 }
                 Content::Ring { value, color } => {
                     // Lintasan redup + busur sisa waktu, mulai dari atas searah jarum jam.
-                    let width = (frame.w * 0.16).max(2.0);
+                    let width = (frame.w * 0.16).clamp(2.0, 8.0);
                     let r = frame.w.min(frame.h) / 2.0 - width / 2.0;
                     let (cx, cy) = (frame.center_x(), frame.center_y());
                     self.brush.SetColor(&d2c(color.with_alpha(0.28)));

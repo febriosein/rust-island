@@ -1,6 +1,8 @@
 //! Otak island: aktivitas (media, stopwatch), input, timer, dan presentasi.
 //! Tidak menyentuh Win32/GPU; main loop menerjemahkan `Effect` menjadi aksi nyata.
 
+mod send;
+
 use island_anim::Spring;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -21,6 +23,9 @@ use island_providers::quick::{EffectiveMode, QuickEvent};
 use island_providers::system::SystemEvent;
 
 use crate::window::{Button, HitShape, Hotkey, MenuItem, PowerStatus, TouchPhase};
+
+#[cfg(test)]
+pub use send::test_link;
 
 /// Volume per notch roda mouse (sama dengan langkah tombol volume Windows).
 const VOLUME_STEP: f32 = 0.02;
@@ -96,6 +101,7 @@ pub const MENU_PAUSE: u32 = 21;
 pub const MENU_OPEN_CONFIG: u32 = 22;
 pub const MENU_AUTOSTART: u32 = 23;
 pub const MENU_RESTART: u32 = 24;
+pub const MENU_SEND_STOP: u32 = 25;
 /// Pilihan timer dari config: id MENU_TIMER_PRESET + indeks.
 pub const MENU_TIMER_PRESET: u32 = 100;
 /// Timer berdering: ulangi suara tiap 2,5 dtk, berhenti sendiri setelah 60 dtk.
@@ -155,6 +161,13 @@ pub enum Effect {
     DragOut(Vec<PathBuf>),
     /// Panel bagikan Windows (Nearby Share, email, dll.).
     Share(Vec<PathBuf>),
+    /// Layani file ini untuk diunduh HP lewat QR; kabarnya kembali ke `App::on_send` dengan `id`.
+    Send {
+        id: u64,
+        paths: Vec<PathBuf>,
+        /// Ada perangkat di hotspot laptop ini: kemungkinan besar HP-nya.
+        hotspot: bool,
+    },
     OpenSettings,
     OpenConfig,
     /// Config diubah dari menu → simpan ke config.toml.
@@ -247,6 +260,12 @@ pub struct App {
     shelf: Vec<ShelfFile>,
     shelf_since: f64,
     drop_hover: bool,
+    /// Pengiriman ke HP yang tampil (lihat `app/send.rs`).
+    send: Option<send::Send>,
+    send_id: u64,
+    /// Gambar QR; disimpan sampai kartunya selesai memudar.
+    send_code: Option<Artwork>,
+    send_stop: bool,
     privacy_ready: bool,
     last_timer: f64,
     externals: Vec<External>,
@@ -356,6 +375,10 @@ impl App {
             shelf: Vec::new(),
             shelf_since: 0.0,
             drop_hover: false,
+            send: None,
+            send_id: 0,
+            send_code: None,
+            send_stop: false,
             privacy_ready: false,
             last_timer: 300.0,
             externals: Vec::new(),
@@ -441,7 +464,10 @@ impl App {
                 since,
             });
         }
-        if !self.shelf.is_empty() || self.drop_hover {
+        list.extend(self.send_activity());
+        // Selama file shelf dikirim ke HP cukup satu pil; shelf tampil lagi bila sedang dibuka.
+        let sending = self.send.is_some() && self.expanded != Some(ActivityKind::Shelf);
+        if (!self.shelf.is_empty() && !sending) || self.drop_hover {
             list.push(ActivityEntry {
                 kind: ActivityKind::Shelf,
                 priority: if self.drop_hover {
@@ -482,6 +508,9 @@ impl App {
         };
         if kind == ActivityKind::Timer && self.ringing_since.is_some() {
             return; // alarm tidak bisa disembunyikan
+        }
+        if kind == ActivityKind::Send && self.swipe_send(now) {
+            return;
         }
         let until = match kind {
             ActivityKind::Media => Hidden::UntilChange(self.media_identity()),
@@ -1212,8 +1241,12 @@ impl App {
             self.shelf.clear();
             self.drop_hover = false;
         }
+        let shelf_off = !c.shelf.enabled;
         if old.timer.presets != c.timer.presets || old.hotkeys != c.hotkeys {
             self.dirty = true;
+        }
+        if shelf_off {
+            self.stop_send(now);
         }
         if !self.config.api.enabled {
             while !self.externals.is_empty() {
@@ -1448,6 +1481,8 @@ impl App {
             self.hidden.retain(|(k, _)| *k != ActivityKind::Shelf);
             self.expanded = Some(ActivityKind::Shelf);
             self.collapse_at = None;
+        } else if self.send.is_some() {
+            self.expanded = Some(ActivityKind::Send);
         } else if self.shelf.is_empty() {
             if self.expanded == Some(ActivityKind::Shelf) {
                 self.expanded = None;
@@ -1498,6 +1533,7 @@ impl App {
 
     pub fn clear_shelf(&mut self, now: f64) {
         self.shelf.clear();
+        self.stop_send(now);
         if self.expanded == Some(ActivityKind::Shelf) {
             self.expanded = None;
         }
@@ -1788,6 +1824,7 @@ impl App {
         if matches!(self.presentation, Presentation::Expanded(_))
             && self.scrub.is_none()
             && !self.ringing_open()
+            && !self.send_pinned()
         {
             self.collapse_at = Some(now + delay);
         }
@@ -1920,11 +1957,13 @@ impl App {
                     self.recompute(now);
                 }
             }
-            Action::ShelfShare => {
-                if !self.shelf.is_empty() {
-                    effects.push(Effect::Share(self.shelf.iter().map(|f| f.path.clone()).collect()));
-                }
+            Action::ShelfShare => self.start_send(now, effects),
+            Action::SendClose => self.stop_send(now),
+            Action::SendOther => {
+                effects.push(Effect::Share(self.send_paths()));
+                self.stop_send(now);
             }
+            Action::SendFirewall => effects.push(Effect::OpenUri("windowsdefender://network")),
             Action::ShelfClear => self.clear_shelf(now),
             Action::ExternalButton { handle, button } => {
                 if let Some(e) = self.external_by_handle(handle)
@@ -2040,6 +2079,9 @@ impl App {
         if !self.hidden.is_empty() {
             items.push(MenuItem::new(MENU_UNHIDE, s.show_hidden));
         }
+        if self.send.is_some() {
+            items.push(MenuItem::new(MENU_SEND_STOP, s.send_stop));
+        }
         if !self.shelf.is_empty() {
             items.push(MenuItem::new(
                 MENU_SHELF_CLEAR,
@@ -2105,6 +2147,7 @@ impl App {
             MENU_HIDE => self.hide_primary(now),
             MENU_UNHIDE => self.unhide_all(now),
             MENU_SHELF_CLEAR => self.clear_shelf(now),
+            MENU_SEND_STOP => self.stop_send(now),
             MENU_NOTIFICATIONS => self.change_config(now, &mut effects, |c| {
                 c.notifications.enabled = !c.notifications.enabled
             }),
@@ -2115,6 +2158,7 @@ impl App {
                 if self.paused {
                     self.alert = None;
                     self.expanded = None;
+                    self.stop_send(now);
                 }
                 self.recompute(now);
             }
@@ -2144,6 +2188,7 @@ impl App {
         self.tick_absorb(now);
         self.tick_swap(now);
         self.tick_externals(now);
+        self.tick_send(now);
         if let Some((target, at)) = self.seek
             && now >= at
         {
@@ -2250,6 +2295,9 @@ impl App {
         if let Some((t, _)) = self.swap {
             add(t);
         }
+        if let Some(t) = self.send_deadline(now) {
+            add(t);
+        }
         if let Some(t) = self.absorb {
             add(if now < t { t } else { t + ABSORB_SWELL });
         }
@@ -2298,6 +2346,8 @@ impl App {
             Presentation::Expanded(ActivityKind::Stopwatch) => {
                 self.stopwatch.as_ref().is_some_and(|(s, _)| s.is_running())
             }
+            Presentation::Hidden | Presentation::Alert(_) => false,
+            p if p.shows(ActivityKind::Send) => self.send_live(),
             _ => false,
         }
     }
@@ -2333,6 +2383,7 @@ impl App {
             .collect();
         list.extend(self.notification_icons.values());
         list.extend(self.shelf.iter().filter_map(|f| f.icon.as_ref()));
+        list.extend(self.send_code.as_ref());
         list.extend(self.externals.iter().flat_map(|e| e.images.iter()));
         if self
             .alert
@@ -2390,6 +2441,7 @@ impl App {
             elapsed: s.elapsed(now),
             running: s.is_running(),
         });
+        let send = self.send_view(now);
         let vm = ViewModel {
             media: self.media.as_ref(),
             now_unix: unix_now,
@@ -2403,6 +2455,7 @@ impl App {
                 .hotspot
                 .filter(|_| self.config.hud.hotspot)
                 .map(|(clients, _)| HotspotView { clients }),
+            send: send.as_ref(),
             alert: self.alert.as_ref(),
             now,
         };
@@ -2470,6 +2523,9 @@ impl App {
         self.scene.collect(now);
         self.shape.settle(now);
         self.dirty = false;
+        if self.send.is_none() && !self.is_animating(now) {
+            self.send_code = None;
+        }
     }
 }
 

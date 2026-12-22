@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use island_config::{Config, IslandStyle};
 use island_core::shape::{CANVAS_H, CANVAS_W};
-use island_core::{ActivityKind, AlertKind, Motion};
+use island_core::{ActivityKind, AlertKind, Motion, i18n};
 
 use crate::app::App;
 use crate::demo;
@@ -210,6 +210,139 @@ fn scenes(prefix: &str, scale: f32, style: IslandStyle) {
     );
     s.play(1.2);
     check(&mut s, "volume");
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Shelf berisi satu file, tombol bagikan diklik, QR siap.
+fn sharing(scale: f32, style: IslandStyle) -> Stage {
+    let mut s = Stage::new(scale, style);
+    let file = crate::app::ShelfFile {
+        path: "C:/Laporan akhir.pdf".into(),
+        name: "Laporan akhir.pdf".into(),
+        id: 7,
+        icon: None,
+    };
+    s.app.add_files(vec![file], s.now);
+    s.app.share_shelf(s.now);
+    let link = crate::app::test_link(PHONE_URL);
+    s.app
+        .on_send(1, island_share::Event::Ready(link), "Rumah".into(), s.now);
+    s.play(2.0);
+    s
+}
+
+const PHONE_URL: &str = "http://192.168.100.100:65535/a-_Z09xYqQ7mNb2c";
+
+/// Yang penting dari kartu ini: kamera HP bisa membacanya. QR dibaca kembali dari piksel yang
+/// benar-benar tampil, di semua skala layar yang umum.
+#[test]
+fn the_code_on_screen_can_be_scanned() {
+    for style in [IslandStyle::Pill, IslandStyle::Notch] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let mut s = sharing(scale, style);
+            let rgb = s.shot();
+            let (w, h) = (s.size.0 as usize, s.size.1 as usize);
+            let mut image = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| rgb[(y * w + x) * 3]);
+            let grids = image.detect_grids();
+            assert_eq!(grids.len(), 1, "{style:?} skala {scale}: QR tidak ditemukan");
+            assert_eq!(grids[0].decode().unwrap().1, PHONE_URL, "{style:?} skala {scale}");
+        }
+    }
+}
+
+/// Bukan test tetap: menulis semua keadaan kartu ke target/render-diff untuk dilihat.
+#[test]
+#[ignore = "hanya untuk dilihat"]
+fn every_send_stage_as_a_picture() {
+    use island_share::{Event, Problem, Status};
+    let base = Status {
+        items: 3,
+        ..Default::default()
+    };
+    let events: Vec<Vec<Event>> = vec![
+        vec![],
+        vec![Event::Status(Status {
+            blocked: true,
+            ..base
+        })],
+        vec![Event::Status(Status {
+            opened: true,
+            delivered: 1,
+            ..base
+        })],
+        vec![Event::Failed(Problem::NoNetwork)],
+        vec![Event::Failed(Problem::Unreadable)],
+        vec![Event::Failed(Problem::TooBig)],
+        vec![Event::Failed(Problem::Other)],
+        vec![Event::Status(Status {
+            opened: true,
+            delivered: 3,
+            ..base
+        })],
+    ];
+    for (lang, name) in [(i18n::Lang::Id, "id"), (i18n::Lang::En, "en")] {
+        for (i, list) in events.iter().enumerate() {
+            let mut s = Stage::new(1.0, IslandStyle::Pill);
+            let mut config = s.app.config.clone();
+            config.general.language = match lang {
+                i18n::Lang::Id => island_config::Language::Id,
+                i18n::Lang::En => island_config::Language::En,
+            };
+            s.app.apply_config(config, 0.0);
+            i18n::set_lang(lang);
+            let file = |n: u64| crate::app::ShelfFile {
+                path: format!("C:/{n}.pdf").into(),
+                name: format!("{n}.pdf"),
+                id: n,
+                icon: None,
+            };
+            s.app.add_files((1..4).map(file).collect(), s.now);
+            s.app.share_shelf(s.now);
+            let ready = Event::Ready(crate::app::test_link(PHONE_URL));
+            s.app.on_send(1, ready, String::new(), s.now);
+            for e in list {
+                s.app.on_send(1, e.clone(), String::new(), s.now);
+            }
+            s.play(1.5);
+            let rgb = s.shot();
+            let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/render-diff");
+            write_png(&out.join(format!("tahap-{name}-{i}.png")), s.size, &rgb);
+        }
+    }
+    i18n::set_lang(i18n::Lang::Id);
+}
+
+#[test]
+fn send_card_matches_golden_images() {
+    let mut failures = Vec::new();
+    for (prefix, scale, style) in [
+        ("pil", 1.0, IslandStyle::Pill),
+        ("notch", 1.25, IslandStyle::Notch),
+    ] {
+        let mut s = sharing(scale, style);
+        s.check(&format!("{prefix}-kirim-qr"), &mut failures);
+        let mut status = island_share::Status {
+            opened: true,
+            sending: Some((450, 1000)),
+            items: 1,
+            ..Default::default()
+        };
+        let tell = |s: &mut Stage, status| {
+            s.app
+                .on_send(1, island_share::Event::Status(status), String::new(), s.now);
+            s.play(2.0);
+        };
+        tell(&mut s, status);
+        s.check(&format!("{prefix}-kirim-proses"), &mut failures);
+        s.app.set_expanded(None, s.now);
+        s.play(2.0);
+        s.check(&format!("{prefix}-kirim-pil"), &mut failures);
+        s.app.set_expanded(Some(ActivityKind::Send), s.now);
+        status.sending = None;
+        status.delivered = 1;
+        tell(&mut s, status);
+        s.check(&format!("{prefix}-kirim-selesai"), &mut failures);
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 

@@ -224,6 +224,13 @@ struct NetState {
     name: String,
 }
 
+/// Nama Wi-Fi yang sedang dipakai; kosong bila tidak lewat Wi-Fi atau tidak diketahui.
+pub fn wifi_name() -> String {
+    Some(network_state())
+        .filter(|n| n.wifi)
+        .map_or_else(String::new, |n| n.name)
+}
+
 fn network_state() -> NetState {
     let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else {
         return NetState {

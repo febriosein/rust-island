@@ -53,6 +53,7 @@ fn compact_width(kind: ActivityKind) -> f32 {
         ActivityKind::Stopwatch => 250.0,
         ActivityKind::Timer => 250.0,
         ActivityKind::Shelf => 210.0,
+        ActivityKind::Send => 210.0,
         // iPhone: Personal Hotspot 199 pt.
         ActivityKind::Hotspot => 200.0,
         ActivityKind::External { .. } => 250.0,
@@ -76,6 +77,8 @@ fn expanded_size(kind: ActivityKind) -> (f32, f32) {
         ActivityKind::Stopwatch => (EXPANDED_W, 80.0),
         ActivityKind::Timer => (EXPANDED_W, 80.0),
         ActivityKind::Shelf => (EXPANDED_W, 160.0),
+        // Kotak QR 148 DIP dengan tepi 14 di tiap sisi.
+        ActivityKind::Send => (EXPANDED_W, 176.0),
         ActivityKind::Hotspot => (EXPANDED_W, 96.0),
         ActivityKind::External { buttons: true, .. } => (EXPANDED_W, 160.0),
         ActivityKind::External { buttons: false, .. } => (EXPANDED_W, 124.0),

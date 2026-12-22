@@ -7,6 +7,8 @@ pub enum ActivityKind {
     Timer,
     /// Rak file sementara (drag file ke island).
     Shelf,
+    /// Kirim file ke HP lewat QR (seperti AirDrop di iPhone).
+    Send,
     /// Hotspot seluler Windows menyala (seperti Personal Hotspot iPhone).
     Hotspot,
     /// Aktivitas dari app/skrip lain lewat API (`handle` = nomor internal island).

@@ -115,10 +115,23 @@ bagian yang sudah terbukti ditulis di bawah itemnya sebagai *Sebagian:*.
 - [ ] **G4** (wajib) Seret ubin keluar ke Desktop/folder Explorer → file tersalin; ke jendela chat
       atau email → terlampir.
       *Sebagian:* ke folder Explorer (tersalin) dan ke jendela app lain lolos; tinggal chat atau email.
-- [x] **G5** (wajib) Tombol bagikan → panel Bagikan Windows terbuka dengan file-file shelf.
+- [x] **G5** (wajib) Tombol bagikan → kode QR; **Cara lain** → panel Bagikan Windows terbuka dengan
+      file-file shelf.
 - [ ] **G6** (opsional, perlu HP/PC lain) Kirim lewat Nearby Share → file sampai.
 - [x] **G7** (wajib) Pengaturan → Shelf dimatikan → menyeret file ke island ditolak (kursor
       "tidak boleh").
+
+- [ ] **G8** (wajib, perlu iPhone) Bagikan pertama kali → Windows Firewall bertanya, pilih **Izinkan** →
+      pindai QR dengan Kamera iPhone di Wi-Fi yang sama → ketuk **Unduh** → file ada di app File →
+      Unduhan, isinya utuh; island menampilkan kemajuan, lalu "Terkirim".
+      *Sebagian:* seret, klik, QR terbaca dari foto layar, unduhan utuh, dan kartu menutup sendiri lolos
+      di PC ini (HP ditiru dengan `curl`); tinggal iPhone dan Firewall.
+- [ ] **G9** (wajib, perlu iPhone) Bagikan foto + PDF + folder sekaligus → daftar di Safari; unduh satu
+      per satu dan lewat **Unduh semua (ZIP)** berhasil.
+- [ ] **G10** (opsional, perlu iPhone) File besar (≥ 1 GB): unduhan selesai, kemajuan di island bergerak
+      halus, dan membatalkan di HP tidak membuat island macet.
+- [ ] **G11** (opsional) Wi-Fi tamu/kampus tidak bisa → nyalakan hotspot laptop, sambungkan HP, bagikan
+      lagi → berhasil.
 
 ## H. Pengaturan & config — wajib
 

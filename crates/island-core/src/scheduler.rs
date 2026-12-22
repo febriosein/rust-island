@@ -16,6 +16,17 @@ pub enum Presentation {
     Alert(AlertSize),
 }
 
+impl Presentation {
+    /// Aktivitas ini terlihat, sebagai pil, lingkaran, atau kartu.
+    pub fn shows(self, kind: ActivityKind) -> bool {
+        match self {
+            Self::Compact(k) | Self::Expanded(k) => k == kind,
+            Self::Split { primary, secondary } => primary == kind || secondary == kind,
+            Self::Hidden | Self::Idle | Self::Alert(_) => false,
+        }
+    }
+}
+
 /// Urutan tampil: prioritas tertinggi dulu; jika sama, yang lebih dulu mulai tetap primer
 /// (agar island tidak "melompat" saat aktivitas baru datang).
 pub fn ordered(activities: &[ActivityEntry]) -> Vec<ActivityEntry> {

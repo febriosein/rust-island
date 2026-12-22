@@ -1,0 +1,31 @@
+[package]
+name = "island-share"
+description = "Kirim file ke HP lewat Wi-Fi yang sama: server HTTP kecil, ZIP, halaman unduh, dan QR"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+crc32fast = "1"
+qrcodegen = "1.8"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Power",
+    "Win32_System_Variant",
+    "Win32_System_WindowsProgramming",
+]
+
+[dev-dependencies]
+rqrr = { version = "0.10", default-features = false }

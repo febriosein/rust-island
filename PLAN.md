@@ -493,6 +493,7 @@ Mode "persis iPhone" tersedia: klik = buka app, tahan = expand.
 dynamicrust/
 ├─ Cargo.toml                 # workspace
 ├─ crates/
+│  ├─ island-share/           # kirim file ke HP: QR, server HTTP lokal, ZIP
 │  ├─ island-app/             # binary: main, wiring, message loop, tray, single instance
 │  ├─ island-core/            # Activity, Element, state machine, scheduler, layout (Rust murni, tanpa Windows)
 │  ├─ island-anim/            # spring, Animated<T>, transisi, matched geometry (Rust murni)
@@ -681,6 +682,7 @@ panggilan, indikator kamera/mikrofon, file shelf + Nearby Share, riset Focus ses
 | Focus session Windows → alert + banner dibisukan (kecuali panggilan) | ✅ (riset: API bisa dipakai) |
 | Deteksi perekaman layar | ⚠️ hanya app Windows.Graphics.Capture; DXGI duplication tidak terdeteksi |
 | File shelf: seret file ke island, thumbnail Explorer, klik buka, seret keluar | ✅ |
+| Kirim ke HP: QR di island → unduh lewat Wi-Fi yang sama ([ADR 0021](docs/adr/0021-kirim-ke-hp-qr.md)) | ✅ diuji di PC ini; scan dengan iPhone belum |
 | Nearby Share / panel Bagikan Windows dari shelf | ✅ panel diuji nyata 22 Des 2026; pengiriman Nearby Share belum |
 
 Release `--demo` 86 dtk: ±5800 frame, 7–8 terlewat (terburuk 14–21 ms); 86 unit test lulus.
@@ -754,7 +756,8 @@ installer & ZIP portable ([0016](docs/adr/0016-installer-portable.md)), pemberit
 ([0018](docs/adr/0018-microsoft-store.md)), pilihan monitor, gestur sentuh & pena, dan
 `Shift`+scroll ([0019](docs/adr/0019-monitor-sentuh-seek.md)), serta mode notch, animasi
 "menyerap", mulai ulang dari tray, test render, dan fuzzing
-([0020](docs/adr/0020-notch-menyerap-test-render.md)).
+([0020](docs/adr/0020-notch-menyerap-test-render.md)), dan kirim file ke HP lewat QR
+([0021](docs/adr/0021-kirim-ke-hp-qr.md)).
 
 **Semua pekerjaan kode di rencana ini sudah dibuat.** Menunggu pengguna: checklist uji nyata, nilai
 identitas dari Partner Center, lisensi repo.

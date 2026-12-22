@@ -14,6 +14,7 @@ island-core = { path = "crates/island-core" }
 island-display = { path = "crates/island-display" }
 island-ipc = { path = "crates/island-ipc" }
 island-providers = { path = "crates/island-providers" }
+island-share = { path = "crates/island-share" }
 anyhow = "1"
 windows = "0.101"
 windows-core = "0.101"

@@ -4,7 +4,11 @@
 //! dan expanded) dianimasikan berpindah & membesar (matched geometry); key yang memuat
 //! identitas konten (mis. judul + id lagu) membuat konten lama memudar dan yang baru masuk.
 
+mod send;
+
 use std::hash::{DefaultHasher, Hash, Hasher};
+
+pub use send::{SendNetwork, SendProblem, SendStage, SendView};
 
 use crate::color::vivid_tint;
 use crate::i18n;
@@ -118,6 +122,12 @@ pub enum Action {
     OpenHotspotSettings,
     ShelfShare,
     ShelfClear,
+    /// Tutup kartu kirim ke HP dan hentikan pengirimannya.
+    SendClose,
+    /// Kirim file shelf ke HP lewat kode QR (panel Bagikan Windows: [`Action::SendOther`]).
+    SendOther,
+    /// Buka pengaturan Windows Firewall.
+    SendFirewall,
     /// Klik / seret file ke-n di shelf.
     ShelfFile(u8),
     /// Tombol ke-`button` milik aktivitas API `handle`.
@@ -245,6 +255,8 @@ pub struct ViewModel<'a> {
     pub externals: &'a [ExternalView],
     /// Hotspot seluler yang sedang menyala.
     pub hotspot: Option<HotspotView>,
+    /// File yang sedang dikirim ke HP.
+    pub send: Option<&'a SendView>,
     pub alert: Option<&'a Alert>,
     /// Jam aplikasi (untuk animasi bertahap, mis. gembok membuka).
     pub now: f64,
@@ -315,6 +327,9 @@ fn build_shape(p: Presentation, pill: Rect, target: &ShapeTarget, vm: &ViewModel
 fn compact(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
     if kind == ActivityKind::Hotspot {
         return vm.hotspot.map_or_else(Vec::new, |h| hotspot_compact(h, r));
+    }
+    if kind == ActivityKind::Send {
+        return vm.send.map_or_else(Vec::new, |s| send::compact(s, r));
     }
     if let ActivityKind::External { handle, .. } = kind {
         return vm
@@ -390,6 +405,9 @@ fn minimal(kind: ActivityKind, b: Rect, vm: &ViewModel) -> Vec<Node> {
             },
         )];
     }
+    if kind == ActivityKind::Send {
+        return vm.send.map_or_else(Vec::new, |s| vec![send::minimal(s, b)]);
+    }
     if kind == ActivityKind::Shelf {
         return vec![Node::new(
             Key::of("shelf-icon"),
@@ -434,6 +452,9 @@ fn minimal(kind: ActivityKind, b: Rect, vm: &ViewModel) -> Vec<Node> {
 fn expanded(kind: ActivityKind, r: Rect, vm: &ViewModel) -> Vec<Node> {
     if kind == ActivityKind::Hotspot {
         return vm.hotspot.map_or_else(Vec::new, |h| hotspot_expanded(h, r));
+    }
+    if kind == ActivityKind::Send {
+        return vm.send.map_or_else(Vec::new, |s| send::expanded(s, r));
     }
     if let ActivityKind::External { handle, .. } = kind {
         return vm
@@ -1461,7 +1482,7 @@ fn shelf_expanded(files: &[ShelfFileView], r: Rect) -> Vec<Node> {
         Color::DIM,
         Align::Leading,
     )];
-    // Tombol bagikan (Nearby Share) & kosongkan, kanan atas.
+    // Tombol bagikan (QR untuk HP) & kosongkan, kanan atas.
     let size = 30.0;
     nodes.push(
         Node::new(
@@ -1910,6 +1931,7 @@ mod tests {
             privacy: None,
             externals: &[],
             hotspot: None,
+            send: None,
             alert: None,
             now: 0.0,
         }
@@ -2095,6 +2117,7 @@ mod alert_tests {
                 privacy: None,
                 externals: &[],
                 hotspot: None,
+                send: None,
                 alert: Some(&alert),
                 now: 1.0,
             };
@@ -2128,6 +2151,7 @@ mod alert_tests {
                 privacy: None,
                 externals: &[],
                 hotspot: None,
+                send: None,
                 alert: Some(&alert),
                 now,
             };
@@ -2156,6 +2180,7 @@ mod alert_tests {
                 privacy: None,
                 externals: &[],
                 hotspot: None,
+                send: None,
                 alert: Some(&alert),
                 now: 0.0,
             };
@@ -2181,6 +2206,7 @@ mod timer_tests {
             privacy: None,
             externals: &[],
             hotspot: None,
+            send: None,
             alert: None,
             now: 0.0,
         }
@@ -2255,7 +2281,7 @@ mod phase5_tests {
     use super::*;
     use crate::{AlertSize, PrivacyKind};
 
-    fn base() -> ViewModel<'static> {
+    pub(super) fn base() -> ViewModel<'static> {
         ViewModel {
             media: None,
             now_unix: 0.0,
@@ -2266,12 +2292,13 @@ mod phase5_tests {
             privacy: None,
             externals: &[],
             hotspot: None,
+            send: None,
             alert: None,
             now: 1.0,
         }
     }
 
-    fn fits(p: Presentation, vm: &ViewModel) {
+    pub(super) fn fits(p: Presentation, vm: &ViewModel) {
         let target = ShapeTarget::for_presentation(p);
         let area = target.bounds().inflate(0.5);
         for n in build(p, &target, vm) {
@@ -2553,6 +2580,7 @@ mod phase7_tests {
             privacy: None,
             externals,
             hotspot: None,
+            send: None,
             alert: None,
             now: 0.0,
         }

@@ -28,3 +28,4 @@ pub use scene::{Area, Placed, Roll, Scene, Transition};
 pub use scheduler::Presentation;
 pub use shape::{ShapeAnim, ShapeGeometry, ShapeTarget};
 pub use view::{Action, Content, Glyph, HotspotView, Key, Node, TextStyle, ViewModel};
+pub use view::{SendNetwork, SendProblem, SendStage, SendView};

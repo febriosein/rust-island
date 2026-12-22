@@ -85,6 +85,29 @@ pub struct Strings {
     pub battery_full: &'static str,
     pub hotspot: &'static str,
     pub hotspot_idle: &'static str,
+    // Kirim ke HP: pasangan = dua baris (keterangan, lalu yang ditekankan).
+    pub send_scan: &'static str,
+    pub send_scan_short: &'static str,
+    pub send_connected: &'static str,
+    pub send_sending: &'static str,
+    pub send_sent: &'static str,
+    pub send_failed: &'static str,
+    pub send_failed_short: &'static str,
+    pub send_connect_to: &'static str,
+    pub send_connect_wifi: &'static str,
+    pub send_same_wifi: &'static str,
+    pub send_same_network: &'static str,
+    pub send_this_hotspot: &'static str,
+    pub send_blocked: (&'static str, &'static str),
+    pub send_tap_download: (&'static str, &'static str),
+    pub send_look_in_files: (&'static str, &'static str),
+    pub send_no_network: (&'static str, &'static str),
+    pub send_unreadable: (&'static str, &'static str),
+    pub send_too_big: (&'static str, &'static str),
+    pub send_other_problem: (&'static str, &'static str),
+    pub send_other_way: &'static str,
+    pub send_open_firewall: &'static str,
+    pub send_stop: &'static str,
 }
 
 const ID: Strings = Strings {
@@ -145,6 +168,29 @@ const ID: Strings = Strings {
     battery_full: "Terisi penuh",
     hotspot: "Hotspot seluler",
     hotspot_idle: "Belum ada perangkat",
+    // Kirim ke HP
+    send_scan: "Scan dengan HP",
+    send_scan_short: "Scan QR",
+    send_connected: "HP tersambung",
+    send_sending: "Mengirim…",
+    send_sent: "Terkirim",
+    send_failed: "Gagal dibagikan",
+    send_failed_short: "Gagal",
+    send_connect_to: "Sambungkan HP ke",
+    send_connect_wifi: "Sambungkan HP ke Wi-Fi",
+    send_same_wifi: "Wi-Fi yang sama",
+    send_same_network: "jaringan yang sama",
+    send_this_hotspot: "hotspot laptop ini",
+    send_blocked: ("Izinkan island di", "Windows Firewall"),
+    send_tap_download: ("Bila HP bertanya,", "ketuk Unduh"),
+    send_look_in_files: ("Ketuk Unduh di HP,", "lalu buka app File"),
+    send_no_network: ("Laptop belum", "tersambung ke Wi-Fi"),
+    send_unreadable: ("Ada file yang", "tidak bisa dibaca"),
+    send_too_big: ("Folder ini lebih", "dari 4 GB"),
+    send_other_problem: ("Tutup, lalu klik", "bagikan lagi"),
+    send_other_way: "Cara lain",
+    send_open_firewall: "Buka Firewall",
+    send_stop: "Berhenti berbagi ke HP",
 };
 
 const EN: Strings = Strings {
@@ -205,6 +251,29 @@ const EN: Strings = Strings {
     battery_full: "Fully charged",
     hotspot: "Mobile hotspot",
     hotspot_idle: "No devices yet",
+    // Kirim ke HP
+    send_scan: "Scan with phone",
+    send_scan_short: "Scan QR",
+    send_connected: "Phone connected",
+    send_sending: "Sending…",
+    send_sent: "Sent",
+    send_failed: "Can't share",
+    send_failed_short: "Failed",
+    send_connect_to: "Connect your phone to",
+    send_connect_wifi: "Connect phone to Wi-Fi",
+    send_same_wifi: "the same Wi-Fi",
+    send_same_network: "the same network",
+    send_this_hotspot: "this laptop's hotspot",
+    send_blocked: ("Allow the island in", "Windows Firewall"),
+    send_tap_download: ("If your phone asks,", "tap Download"),
+    send_look_in_files: ("Tap Download,", "then open Files"),
+    send_no_network: ("This laptop isn't", "connected to Wi-Fi"),
+    send_unreadable: ("Some files", "can't be read"),
+    send_too_big: ("This folder is", "larger than 4 GB"),
+    send_other_problem: ("Close this, then", "share again"),
+    send_other_way: "Other ways",
+    send_open_firewall: "Open Firewall",
+    send_stop: "Stop sharing to phone",
 };
 
 /// Teks tetap dalam bahasa aktif.
@@ -284,6 +353,14 @@ pub fn update_available(version: &str) -> String {
     match lang() {
         Lang::Id => format!("Versi baru {version} tersedia"),
         Lang::En => format!("Version {version} available"),
+    }
+}
+
+/// "1 dari 3 terkirim" (kirim ke HP).
+pub fn sent_of(done: usize, all: usize) -> String {
+    match lang() {
+        Lang::Id => format!("{done} dari {all} terkirim"),
+        Lang::En => format!("{done} of {all} sent"),
     }
 }
 

@@ -68,7 +68,7 @@ Tidak ingin diberi tahu? Matikan **Pengaturan → Umum → Pembaruan → Beri ta
 | `Shift` + scroll di atas island | Maju / mundur dalam lagu, 5 detik per langkah |
 | Klik tengah | Putar / jeda |
 | Klik kanan pil | Menu: stopwatch, timer, sembunyikan, shelf, banner, Pengaturan, Keluar |
-| Seret file ke island | Disimpan sementara di **shelf**; seret keluar lagi, buka, atau bagikan (Nearby Share) |
+| Seret file ke island | Disimpan sementara di **shelf**; seret keluar lagi, buka, atau [kirim ke HP](#mengirim-file-ke-hp) |
 | Klik "Versi baru X tersedia" | Buka halaman release di browser |
 | `Ctrl+Alt+S` / `Ctrl+Alt+T` | Stopwatch / timer (pintasan bisa diganti) |
 | `Ctrl+Alt+Q` | Keluar |
@@ -89,6 +89,28 @@ Windows dibuka dari layar kunci, saat ada notifikasi atau panggilan masuk, dan s
 kamera/mikrofon/perekam layar mulai dipakai (titik hijau, oranye, atau merah di pil). Selama
 hotspot seluler menyala, cincin hijau dan jumlah perangkat tampil di island. Saat ada game atau
 video layar penuh, island bersembunyi.
+
+## Mengirim file ke HP
+
+1. Seret file (atau beberapa file dan folder) ke island, lalu lepas.
+2. Klik ikon **bagikan** di kartu shelf. Kode QR muncul.
+3. Buka **Kamera** di iPhone, arahkan ke kode itu, lalu ketuk tautannya. Di Android, pakai kamera atau
+   pemindai QR.
+4. Ketuk **Unduh** saat Safari bertanya. File masuk ke app **File → Unduhan** (Downloads).
+
+HP harus tersambung ke **Wi-Fi yang sama** dengan laptop; namanya tertulis di kartu. File dikirim
+langsung dari laptop ke HP, tidak lewat internet, jadi kuota tidak terpakai.
+
+- **Pertama kali dipakai**, Windows bertanya apakah island boleh menerima koneksi. Pilih **Izinkan**
+  (Allow). Tanpa izin itu HP tidak bisa membuka tautannya; kartu akan menampilkan tombol **Buka
+  Firewall**.
+- Satu file langsung diunduh. Beberapa file tampil sebagai daftar, dengan tombol **Unduh semua (ZIP)**.
+  Folder dikirim sebagai ZIP (paling besar 4 GB).
+- iPhone selalu meminta satu ketukan **Unduh**; ini aturan Safari dan tidak bisa dilewati.
+- Kartu tetap terbuka sampai selesai. Klik kartunya untuk mengecilkannya menjadi pil, atau **✕** untuk
+  berhenti berbagi. Kode berhenti berlaku 1 menit setelah selesai atau setelah 10 menit tidak dipakai.
+- **Cara lain** membuka panel Bagikan Windows (Nearby Share, email, dan lainnya).
+- Koneksinya tidak dienkripsi. Untuk file rahasia, hindari Wi-Fi umum.
 
 ## Pengaturan
 
@@ -115,6 +137,7 @@ kembali ke pengaturan bawaan.
   island menanyakan nomor versi terbaru ke GitHub, tanpa akun, cookie, nama, atau versi island
   (GitHub tetap melihat alamat IP, seperti saat membuka situs web biasa). Matikan di Pengaturan →
   Umum → Pembaruan; selain itu island tidak mengirim apa pun ke internet.
+- File hanya keluar dari PC bila Anda mengirimnya ke HP, dan itu pun lewat jaringan lokal saja.
 - Suara untuk visualizer hanya dibaca di memori sebagai 5 angka, tidak pernah direkam.
 - Isi notifikasi hanya ditampilkan, tidak disimpan atau dicatat.
 - Indikator kamera/mikrofon hanya membaca catatan pemakaian dari Windows; island tidak pernah
@@ -128,6 +151,7 @@ kembali ke pengaturan bawaan.
 |---|---|
 | Lagu tidak muncul | App harus mendukung kontrol media Windows (tombol media di keyboard berfungsi). Di browser, pastikan tab memutar suara. |
 | Banner notifikasi tidak muncul | Notifikasi itu harus muncul juga sebagai pop-up Windows (bukan saat Jangan Ganggu / Focus). Cek Pengaturan → Notifikasi. |
+| QR sudah dipindai tetapi halaman tidak terbuka di HP | Pastikan HP memakai Wi-Fi yang sama, bukan data seluler, dan VPN di HP mati. Bila muncul **Buka Firewall** di kartu, izinkan *island* di sana (Izinkan aplikasi melalui firewall). Wi-Fi tamu, kampus, atau hotel sering melarang perangkat saling terhubung: nyalakan **hotspot seluler** di laptop, sambungkan HP ke sana, lalu bagikan lagi. |
 | Hotkey tidak bekerja | Mungkin dipakai app lain (island menampilkan pesan); ganti di Pengaturan → Hotkey. |
 | Island tidak terlihat | Cek tray: mungkin sedang **dijeda**, atau ada app layar penuh. |
 | Island macet atau tampil aneh | Klik kanan ikon tray → **Mulai ulang island**. Timer dan stopwatch tetap berjalan. |
