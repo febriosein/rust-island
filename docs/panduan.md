@@ -30,7 +30,7 @@ saja, lalu jalankan `island.exe`. Agar berjalan otomatis saat masuk Windows: kli
 island, lalu hapus foldernya.
 
 **Dari kode sumber**: `cargo build --release`, lalu jalankan `target\release\island.exe` (butuh
-Rust & Visual Studio Build Tools, lihat README).
+Rust & Visual Studio Build Tools, lihat [panduan pengembangan](pengembangan.md)).
 
 **Paket MSIX** (muncul di Start, bisa di-uninstall dari Pengaturan → Aplikasi):
 
@@ -173,7 +173,7 @@ kembali ke pengaturan bawaan.
 | Banner notifikasi tidak muncul | Notifikasi itu harus muncul juga sebagai pop-up Windows (bukan saat Jangan Ganggu / Focus). Cek Pengaturan → Notifikasi. |
 | QR sudah dipindai tetapi halaman tidak terbuka di HP | Pastikan HP memakai Wi-Fi yang sama, bukan data seluler, dan VPN di HP mati. Bila muncul **Buka Firewall** di kartu, izinkan *island* di sana (Izinkan aplikasi melalui firewall). Wi-Fi tamu, kampus, atau hotel sering melarang perangkat saling terhubung: nyalakan **hotspot seluler** di laptop, sambungkan HP ke sana, lalu bagikan lagi. |
 | Hotkey tidak bekerja | Mungkin dipakai app lain (island menampilkan pesan); ganti di Pengaturan → Hotkey. |
-| Island tidak terlihat | Cek tray: mungkin sedang **dijeda**, atau ada app layar penuh. |
+| Island tidak terlihat | Klik ikon tray: island mungkin sedang [disembunyikan](#menyembunyikan-island). Island juga bersembunyi saat ada app layar penuh. |
 | Island macet atau tampil aneh | Klik kanan ikon tray → **Mulai ulang island**. Timer dan stopwatch tetap berjalan. |
 | Island berhenti sendiri | Saat dijalankan lagi island memberi tahu; laporannya ada di `%LOCALAPPDATA%\DynamicIsland\crashes`. Log umum: `%LOCALAPPDATA%\DynamicIsland\island.log`. |
 | Config rusak setelah diedit | Island menampilkan "Config tidak valid" dan tetap memakai pengaturan terakhir; perbaiki atau hapus filenya. Bila pengaturan lalu diubah lewat Settings atau menu, file lama disimpan sebagai `config.toml.bak`. |

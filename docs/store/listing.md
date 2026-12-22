@@ -91,7 +91,7 @@ untuk membuka kartu musik dengan progress dan tombol putar/jeda/lewati.
 • Status sistem: volume, brightness, mikrofon, headset, charger & baterai, mode daya, jaringan,
 Bluetooth & Wi-Fi, mode pesawat, lampu malam, Caps Lock, dan Focus muncul sebentar di pil.
 • Hotspot seluler: tampil selama menyala, lengkap dengan jumlah perangkat.
-• Notifikasi & panggilan: banner di pil, dengan tombol angkat dan tolak untuk panggilan.
+• Notifikasi & panggilan: banner di pil; untuk panggilan ada tombol buka app dan tutup.
 • Indikator privasi saat kamera, mikrofon, atau perekam layar dipakai.
 • Shelf: seret file ke pil untuk disimpan sementara, lalu buka atau seret keluar lagi.
 • Kirim ke HP: klik bagikan, pindai kode QR dengan kamera HP, dan file terunduh langsung lewat Wi-Fi
@@ -139,7 +139,7 @@ open the music card with progress and play/pause/skip.
 • System status: volume, brightness, microphone, headset, charger & battery, power mode, network,
 Bluetooth & Wi-Fi, airplane mode, night light, Caps Lock and Focus appear briefly in the pill.
 • Mobile hotspot: shown while it is on, with the number of connected devices.
-• Notifications & calls: banners in the pill, with answer and decline buttons for calls.
+• Notifications & calls: banners in the pill; calls get buttons to open the app or dismiss.
 • Privacy indicators while the camera, microphone or screen capture is in use.
 • Shelf: drop files on the pill to keep them handy, then open or drag them out again.
 • Send to your phone: click share, scan the QR code with the phone's camera, and the files download
