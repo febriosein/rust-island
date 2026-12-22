@@ -7,11 +7,16 @@ apa yang terjadi (lihat [Melaporkan masalah](#melaporkan-masalah)).
 **Wajib** = harus lolos untuk 1.0. **Opsional** = tergantung perangkat/app yang Anda punya; tidak
 memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
 
+**Sudah diuji otomatis (22 Des 2026)** dengan build uji, media palsu, dan data terpisah: H2 dan H6 lolos.
+Sebagian dari H1, H4, H5, dan N9 juga lolos, tetapi belum dicentang karena masih ada yang perlu dilihat
+sendiri: jendela Pengaturan benar-benar maju ke depan (H1), tombol Rekam (H4), banner dari notifikasi
+sungguhan (H5), dan membuka island dengan klik ganda (N9).
+
 ## 0. Persiapan
 
 - [ ] Tutup island lama: `Ctrl+Alt+Q` (atau klik kanan tray → Keluar).
 - [ ] Build terbaru: `cargo build --release`, lalu jalankan `.\target\release\islandctl.exe ping`
-      setelah island berjalan → `"version": "0.9.0"`.
+      setelah island berjalan → versi yang sama dengan `Cargo.toml`.
 - [ ] Uji bagian A–L dengan versi **portable** (`target\release\island.exe`), lalu bagian M dengan
       **MSIX**.
 
@@ -36,6 +41,8 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
 - [ ] **B6** Klik tengah pada pil → putar/jeda.
 - [ ] **B7** Jeda → island tetap tampil ±1 menit, lalu kembali ke pil kecil.
 - [ ] **B8** Tutup Spotify saat memutar → media hilang dari island dalam ±2 dtk.
+- [ ] **B9** Island diam, jendela Spotify / browser terlihat, lalu putar lagu → sampulnya terbang dari jendela
+      itu ke island, pil membengkak sebentar lalu melebar. Jendela diminimalkan → langsung melebar biasa.
 
 ## C. HUD sistem
 
@@ -105,14 +112,14 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
 
 - [ ] **H1** Klik ikon tray → Pengaturan terbuka; klik lagi saat sudah terbuka → jendela yang sama
       dibawa ke depan.
-- [ ] **H2** Ganti bahasa ke English → teks island & menu berganti tanpa restart; kembalikan.
+- [x] **H2** Ganti bahasa ke English → teks island & menu berganti tanpa restart; kembalikan.
 - [ ] **H3** Mode klik "seperti iPhone" → klik pil saat musik diputar membuka app musik; tahan
       membuka island.
 - [ ] **H4** Hotkey → ganti stopwatch ke kombinasi lain (ketik dan via Rekam) → kombinasi baru bekerja,
       yang lama tidak.
 - [ ] **H5** Klik kanan tray → Buka file config → ubah `duration = 9.0` di `[notifications]`, simpan
       → banner berikutnya tampil 9 dtk (tanpa restart).
-- [ ] **H6** Tulis isi rusak di config.toml, simpan → alert "Config tidak valid"; island tetap
+- [x] **H6** Tulis isi rusak di config.toml, simpan → alert "Config tidak valid"; island tetap
       berjalan; perbaiki → normal lagi.
 - [ ] **H7** Tentang → Kembalikan ke bawaan → semua pengaturan kembali.
 - [ ] **H8** Pembaruan: ±2 menit setelah island berjalan ada `%LOCALAPPDATA%\DynamicIsland\update-check.txt`;
@@ -129,6 +136,8 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
       setelah login (tanpa jendela konsol).
 - [ ] **I4** Hapus centangnya → restart → island **tidak** berjalan sendiri.
 - [ ] **I5** Explorer di-restart (Task Manager → Windows Explorer → Restart) → ikon tray muncul lagi.
+- [ ] **I6** Timer berjalan, lalu menu tray → Mulai ulang island → island hilang sebentar, muncul lagi, dan
+      timernya tetap berjalan.
 
 ## J. Aksesibilitas — wajib
 
@@ -147,6 +156,19 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
 - [ ] **K3** (opsional) Sambungkan monitor eksternal / ganti monitor utama → island pindah ke tengah
       monitor utama.
 - [ ] **K4** (opsional) Taskbar di atas / disembunyikan otomatis → island tetap bisa dipakai.
+- [ ] **K5** (opsional, butuh dua monitor) Pengaturan → Umum → Tampilkan island di → monitor kedua →
+      island langsung pindah dan tetap tajam walau skalanya berbeda; cabut kabelnya → pindah ke monitor
+      utama; sambungkan lagi → kembali.
+- [ ] **K6** (opsional, butuh dua monitor) Pilih **Ikuti app aktif** → klik app di monitor lain → island
+      pindah ke sana. Video layar penuh di monitor island sementara Anda bekerja di monitor lain →
+      island tetap bersembunyi.
+- [ ] **K7** (opsional, butuh layar sentuh atau pena) Ketuk pil saat musik → app musik terbuka; tahan →
+      island terbuka dan menutup sendiri ±5 dtk setelah jari diangkat; geser ke samping →
+      tersembunyi; geser ke atas → menutup; geser progress bar → lagu berpindah posisi.
+- [ ] **K8** (wajib) `Shift`+scroll di atas pil saat Spotify / YouTube diputar → HUD posisi lagu muncul
+      dan lagu benar-benar berpindah setelah roda berhenti.
+- [ ] **K9** (opsional) Pengaturan → Umum → Gaya → Notch → island menempel ke tepi atas tanpa celah; klik
+      dengan kursor mentok di tepi atas tetap membuka island; kembalikan ke pil.
 
 ## L. API untuk app & skrip
 
@@ -201,6 +223,8 @@ memblokir rilis bila tidak bisa diuji, tetapi memblokir bila diuji dan gagal.
       berjalan → ditutup lalu diperbarui; uninstall dari Pengaturan → file, shortcut, entri, dan
       autostart hilang (data hanya bila dipilih).
 - [ ] **N9** ZIP portable: ekstrak ke folder lain → `island.exe` berjalan; BACA-SAYA.txt terbaca.
+- [ ] **N10** PC lain **tanpa** Visual C++ Runtime (Windows yang baru dipasang): Setup dan ZIP portable
+      terbuka tanpa pesan "VCRUNTIME140.dll was not found". Rilis 0.9.1 ke bawah gagal di sini.
 
 ## Kriteria rilis 1.0
 

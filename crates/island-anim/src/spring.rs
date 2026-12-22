@@ -30,6 +30,8 @@ impl Spring {
     pub const RESIZE: Spring = Spring::new(0.75, 0.79);
     /// Mengecil ke ukuran diam sebelum berganti isi (iPhone: ±0,27 dtk).
     pub const SWAP_OUT: Spring = Spring::new(0.40, 0.92);
+    /// Melebar setelah "menyerap" sampul lagu: lewat ±15% lalu kembali (iPhone, §5.5).
+    pub const ABSORB: Spring = Spring::new(0.60, 0.52);
     /// Membelah / menyatu (efek gooey).
     pub const SPLIT: Spring = Spring::new(0.60, 0.78);
     /// Membesar saat kursor di atas island.

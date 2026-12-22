@@ -65,6 +65,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $layout 'Assets') | Out-Nul
 foreach ($exe in 'island.exe', 'island-settings.exe', 'islandctl.exe') {
     Copy-Item (Join-Path $root "target\release\$exe") $layout
 }
+& (Join-Path $PSScriptRoot 'check-runtime.ps1') -Files (Get-ChildItem $layout -Filter *.exe).FullName
 # Lisensi font Inter (SIL OFL 1.1) wajib ikut didistribusikan bersama font yang di-embed.
 Copy-Item (Join-Path $root 'crates\island-app\assets\fonts\LICENSE-Inter.txt') $layout
 (Get-Content (Join-Path $PSScriptRoot 'AppxManifest.xml') -Raw) `

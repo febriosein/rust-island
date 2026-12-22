@@ -10,8 +10,12 @@ mod config_watch;
 mod crash;
 mod demo;
 mod dragdrop;
+#[cfg(test)]
+mod fuzz_tests;
 mod ipc_server;
 mod render;
+#[cfg(test)]
+mod render_tests;
 mod state;
 mod system;
 mod timing;
@@ -23,8 +27,9 @@ use std::sync::{OnceLock, mpsc};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use island_config::{Config, TEXT_SCALE_RANGE};
-use island_core::{AlertKind, Artwork, MediaSnapshot, Motion, i18n};
+use island_config::{Config, IslandStyle, TEXT_SCALE_RANGE};
+use island_core::{AlertKind, Artwork, MediaSnapshot, Motion, Presentation, ShapeTarget, i18n};
+use island_display::Choice;
 use island_providers::audio::AudioLevels;
 use island_providers::focus::FocusProvider;
 use island_providers::media::MediaProvider;
@@ -116,6 +121,63 @@ fn shelf_files(paths: Vec<std::path::PathBuf>) -> Vec<ShelfFile> {
 
 /// Terapkan config: bahasa, perilaku app, hotkey, aksesibilitas, autostart, shelf, tray.
 /// Mengembalikan masalah yang perlu dilaporkan (hotkey tidak valid / bentrok).
+/// Pindahkan island ke monitor/skala yang berlaku sekarang; renderer dibuat ulang bila ukurannya berubah.
+fn relayout(windows: &mut IslandWindows, renderer: &mut Renderer, app: &mut App) -> Result<()> {
+    if windows.reposition()? {
+        *renderer = Renderer::new(windows.visual, windows.size(), windows.scale(), true)
+            .context("membuat ulang renderer setelah perubahan layar")?;
+        apply_accessibility(app, renderer);
+    }
+    app.invalidate();
+    Ok(())
+}
+
+/// Lama sampul lagu terbang ke island (detik), dan ukurannya saat berangkat dan tiba (DIP).
+const FLIGHT: f64 = 0.45;
+const FLIGHT_SIZE: (f32, f32) = (96.0, 26.0);
+/// Lagu yang sudah diputar sebelum island berjalan tidak diterbangkan.
+const FLIGHT_QUIET: f64 = 3.0;
+
+/// Musik mulai saat island diam: terbangkan sampulnya dari jendela app (`source`) ke island.
+/// Mengembalikan penerbangan dan kapan jendelanya boleh ditutup; `None` = transisi biasa.
+fn start_absorb(
+    snapshot: Option<&MediaSnapshot>,
+    source: impl FnOnce(&str) -> Option<(i32, i32, i32, i32)>,
+    windows: &IslandWindows,
+    renderer: &mut Renderer,
+    app: &mut App,
+    clock: &Clock,
+) -> Option<(render::Flight, f64)> {
+    let now = clock.now();
+    let (media, art) = app.absorb_source(snapshot, now)?;
+    let (l, t, r, b) = source(&media.app_id)?;
+    let from = ((l + r) as f32 / 2.0, (t + b) as f32 / 2.0);
+    let (ml, mt, mr, mb) = windows.monitor_bounds();
+    let inside = (ml as f32..mr as f32).contains(&from.0) && (mt as f32..mb as f32).contains(&from.1);
+    if !inside {
+        return None; // app di monitor lain
+    }
+    let pill = ShapeTarget::for_presentation(Presentation::Idle).pill_rect();
+    let path = render::FlightPath {
+        from,
+        to: windows.canvas_to_screen(pill.center_x(), pill.center_y()),
+        size: FLIGHT_SIZE.0 * windows.scale(),
+        end_size: FLIGHT_SIZE.1 * windows.scale(),
+        seconds: clock.to_real_ms(FLIGHT) as f64 / 1000.0,
+    };
+    match renderer.fly(art, path, windows.visual) {
+        Ok(flight) => {
+            let arrival = now + FLIGHT;
+            app.begin_absorb(arrival);
+            Some((flight, arrival + 0.1))
+        }
+        Err(e) => {
+            eprintln!("[render] animasi sampul gagal: {e:#}");
+            None
+        }
+    }
+}
+
 /// `first`: config pertama saat mulai (hotkey selalu didaftarkan). `real`: bukan mode dev.
 #[derive(Clone, Copy)]
 struct ApplyMode {
@@ -248,6 +310,9 @@ fn main() -> Result<()> {
     crash::install();
     let args = Args::parse()?;
 
+    if let Some(pid) = args.restart_from {
+        system::wait_for_exit(pid);
+    }
     // Satu instance saja; menjalankan island lagi membuka Settings milik yang sudah berjalan.
     let _instance = unsafe { CreateMutexW(None, true, w!("Local\\DynamicIsland.dynamicrust")) }?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && !args.demo && !args.fake_media {
@@ -272,7 +337,31 @@ fn main() -> Result<()> {
         }
     };
     stage("main");
-    let mut windows = IslandWindows::create()?;
+    // Config dibaca sebelum jendela dibuat agar island langsung muncul di monitor pilihan. Mode demo
+    // selalu memakai default dan tidak menyentuh file.
+    let config_path = (!args.demo).then(island_config::default_path).flatten();
+    let mut startup_problems = Vec::new();
+    let config = match &config_path {
+        Some(path) => {
+            let loaded = island_config::load_or_create(path);
+            if let Some(e) = loaded.error {
+                eprintln!("[config] {}: {e}", path.display());
+                startup_problems.push(i18n::s().config_error.to_string());
+            }
+            loaded.config
+        }
+        None => {
+            let mut config = Config::default();
+            if args.notch {
+                config.island.style = IslandStyle::Notch;
+            }
+            config
+        }
+    };
+    let mut windows = IslandWindows::create(
+        Choice::parse(&config.island.monitor),
+        config.island.style == IslandStyle::Notch,
+    )?;
     stage("jendela");
     let mut renderer = Renderer::new(windows.visual, windows.size(), windows.scale(), true)?;
     stage("renderer");
@@ -282,8 +371,6 @@ fn main() -> Result<()> {
     app.debug = args.debug;
     app.log_changes = args.demo || args.stats;
 
-    // Config (+ hot reload). Mode demo selalu memakai default dan tidak menyentuh file.
-    let config_path = (!args.demo).then(island_config::default_path).flatten();
     // API eksternal (named pipe). Mode demo tidak membuka pipe.
     let wake_handle = windows.visual.0 as usize;
     let (ipc, ipc_rx) = if args.demo {
@@ -299,18 +386,6 @@ fn main() -> Result<()> {
                 (None, None)
             }
         }
-    };
-    let mut startup_problems = Vec::new();
-    let config = match &config_path {
-        Some(path) => {
-            let loaded = island_config::load_or_create(path);
-            if let Some(e) = loaded.error {
-                eprintln!("[config] {}: {e}", path.display());
-                startup_problems.push(i18n::s().config_error.to_string());
-            }
-            loaded.config
-        }
-        None => Config::default(),
     };
     let mut tray = if args.demo {
         None
@@ -370,8 +445,8 @@ fn main() -> Result<()> {
     }
     let (config_tx, config_rx) = mpsc::channel::<Result<Config, String>>();
     if let Some(path) = config_path.clone() {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        config_watch::spawn(path, text, move |c| {
+        let applied = island_config::read_bytes(&path).unwrap_or_default();
+        config_watch::spawn(path, applied, move |c| {
             let _ = config_tx.send(c);
             wake_ui(wake);
         });
@@ -463,6 +538,9 @@ fn main() -> Result<()> {
         app.on_media(Some(demo::media(1, true, unix_now())), clock.now());
     }
 
+    // Sampul lagu yang sedang terbang ke island, dan kapan jendelanya ditutup.
+    let mut flight: Option<(render::Flight, f64)> = None;
+
     'main: loop {
         if !pump_messages() {
             break;
@@ -487,19 +565,22 @@ fn main() -> Result<()> {
                     effects.extend(app.on_move(cx, cy, now));
                 }
                 UiEvent::Leave => app.on_leave(now),
+                UiEvent::Touch(phase, x, y) => {
+                    let (cx, cy) = windows.screen_to_canvas(x, y);
+                    effects.extend(app.on_touch(phase, cx, cy, now, unix));
+                }
                 UiEvent::Hotkey(Hotkey::Quit) => break 'main,
                 UiEvent::Hotkey(key) => effects.extend(app.on_hotkey(key, now)),
                 UiEvent::Foreground => {
+                    if windows.active_monitor_changed() {
+                        relayout(&mut windows, &mut renderer, &mut app)?;
+                    }
                     windows.raise();
                     app.set_fullscreen(windows.fullscreen_app_active(), now);
                 }
                 UiEvent::DisplayChanged => {
-                    if windows.reposition()? {
-                        renderer = Renderer::new(windows.visual, windows.size(), windows.scale(), true)
-                            .context("membuat ulang renderer setelah perubahan layar")?;
-                        apply_accessibility(&mut app, &mut renderer);
-                    }
-                    app.invalidate();
+                    relayout(&mut windows, &mut renderer, &mut app)?;
+                    app.set_fullscreen(windows.fullscreen_app_active(), now);
                 }
                 UiEvent::SettingsChanged => {
                     apply_accessibility(&mut app, &mut renderer);
@@ -509,7 +590,7 @@ fn main() -> Result<()> {
                 }
                 UiEvent::Tray(Button::Left) | UiEvent::OpenSettings => effects.push(Effect::OpenSettings),
                 UiEvent::Tray(_) => {
-                    if let Some(id) = windows.popup_menu(&app.tray_menu_items()) {
+                    if let Some(id) = windows.popup_menu(&app.tray_menu_items(), false) {
                         effects.extend(app.on_menu(id, now, unix));
                     }
                 }
@@ -519,7 +600,10 @@ fn main() -> Result<()> {
                     }
                 }
                 UiEvent::Wake => {}
-                UiEvent::Wheel(delta) => effects.extend(app.on_wheel(delta, now)),
+                UiEvent::Wheel { delta, shift: false } => effects.extend(app.on_wheel(delta, now)),
+                UiEvent::Wheel { delta, shift: true } => {
+                    effects.extend(app.on_shift_wheel(delta, now, unix));
+                }
                 UiEvent::Power => app.on_power(window::power_status(), now),
                 UiEvent::Brightness(level) => app.on_brightness(level, now),
                 UiEvent::Unlocked => app.show_alert(AlertKind::Unlocked, now),
@@ -529,7 +613,21 @@ fn main() -> Result<()> {
             }
         }
         while let Ok(snapshot) = media_rx.try_recv() {
+            if clock.real_now() > FLIGHT_QUIET {
+                let started = start_absorb(
+                    snapshot.as_ref(),
+                    apps::window_rect,
+                    &windows,
+                    &mut renderer,
+                    &mut app,
+                    &clock,
+                );
+                flight = started.or(flight);
+            }
             app.on_media(snapshot, now);
+        }
+        if flight.as_ref().is_some_and(|(_, until)| now >= *until) {
+            flight = None;
         }
         while let Ok(event) = system_rx.try_recv() {
             app.on_system(event, now);
@@ -569,6 +667,12 @@ fn main() -> Result<()> {
                         tray.as_mut(),
                         now,
                     );
+                    let island = &app.config.island;
+                    if windows.set_layout(Choice::parse(&island.monitor), island.style == IslandStyle::Notch)
+                    {
+                        relayout(&mut windows, &mut renderer, &mut app)?;
+                        app.set_fullscreen(windows.fullscreen_app_active(), now);
+                    }
                     if let Some(u) = &updates {
                         u.set_enabled(app.config.general.check_updates && !packaged);
                     }
@@ -607,6 +711,18 @@ fn main() -> Result<()> {
                     break;
                 }
                 demo_step += 1;
+                if let demo::Step::Play(track) = step {
+                    // Seolah-olah app musiknya memenuhi monitor: sampul berangkat dari tengah layar.
+                    let started = start_absorb(
+                        Some(&demo::media(track, true, unix)),
+                        |_| Some(windows.monitor_bounds()),
+                        &windows,
+                        &mut renderer,
+                        &mut app,
+                        &clock,
+                    );
+                    flight = started.or(flight);
+                }
                 if !demo::apply(step, &mut app, now, unix, &mut demo_track, &mut demo_swipe) {
                     break 'main;
                 }
@@ -650,8 +766,8 @@ fn main() -> Result<()> {
                     }
                 }
                 Effect::Capture(on) => windows.set_capture(on),
-                Effect::ContextMenu => {
-                    if let Some(id) = windows.popup_menu(&app.menu_items()) {
+                Effect::ContextMenu { touch } => {
+                    if let Some(id) = windows.popup_menu(&app.menu_items(), touch) {
                         effects.extend(app.on_menu(id, clock.now(), unix_now()));
                     }
                 }
@@ -673,6 +789,10 @@ fn main() -> Result<()> {
                         eprintln!("[config] gagal menyimpan: {e}");
                     }
                 }
+                Effect::Restart => match system::spawn_replacement() {
+                    Ok(()) => break 'main,
+                    Err(e) => eprintln!("[restart] gagal: {e}"),
+                },
                 Effect::Quit => break 'main,
             }
         }

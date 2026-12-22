@@ -19,5 +19,13 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # Test render gagal: hasil gambarnya bisa diunduh dan dibandingkan dengan tests/golden.
+      - name: Gambar yang berbeda
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-diff
+          path: target/render-diff
+          if-no-files-found: ignore
       - name: Build release
         run: cargo build --release -p island-app

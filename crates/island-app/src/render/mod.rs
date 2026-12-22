@@ -3,8 +3,10 @@
 
 mod bars;
 mod content;
+mod flight;
 
 pub use bars::BAR_INTERVAL;
+pub use flight::{Flight, FlightPath};
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -87,10 +89,26 @@ pub struct FrameInput<'a> {
     pub overlay: Option<&'a str>,
 }
 
-pub struct Renderer {
-    context: ID3D11DeviceContext,
+/// Objek komposisi; harus tetap hidup selama jendela ada.
+struct Composition {
     swapchain: IDXGISwapChain1,
     waitable: Option<HANDLE>,
+    dcomp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+}
+
+/// Tujuan gambar.
+enum Output {
+    Window(Composition),
+    /// Tekstur di memori (test render, tanpa jendela).
+    #[cfg(test)]
+    Texture(ID3D11Texture2D),
+}
+
+pub struct Renderer {
+    context: ID3D11DeviceContext,
+    output: Output,
     rtv: ID3D11RenderTargetView,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
@@ -109,48 +127,48 @@ pub struct Renderer {
     size: (u32, u32),
     scale: f32,
     pub adapter: &'static str,
-    // Objek komposisi harus tetap hidup selama jendela ada.
     /// Bar visualizer yang dianimasikan DWM (None jika gagal dibuat → fallback shader).
     bar_layer: Option<bars::BarLayer>,
-    _dcomp: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
 }
 
-fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, &'static str)> {
+fn try_device(
+    driver: D3D_DRIVER_TYPE,
+    flags: D3D11_CREATE_DEVICE_FLAG,
+) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let levels = [
         D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0,
         D3D_FEATURE_LEVEL_10_0,
     ];
-    let attempt = |driver: D3D_DRIVER_TYPE, flags: D3D11_CREATE_DEVICE_FLAG| {
-        let mut device = None;
-        let mut context = None;
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                driver,
-                HMODULE::default(),
-                flags,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-        }
-        .map(|_| (device.unwrap(), context.unwrap()))
-    };
-    let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    let mut device = None;
+    let mut context = None;
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            driver,
+            HMODULE::default(),
+            flags | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )
+    }
+    .map(|_| (device.unwrap(), context.unwrap()))
+}
+
+fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, &'static str)> {
+    let none = D3D11_CREATE_DEVICE_FLAG(0);
     if cfg!(debug_assertions)
-        && let Ok((d, c)) = attempt(D3D_DRIVER_TYPE_HARDWARE, base | D3D11_CREATE_DEVICE_DEBUG)
+        && let Ok((d, c)) = try_device(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_DEBUG)
     {
         return Ok((d, c, "hardware (debug layer)"));
     }
-    if let Ok((d, c)) = attempt(D3D_DRIVER_TYPE_HARDWARE, base) {
+    if let Ok((d, c)) = try_device(D3D_DRIVER_TYPE_HARDWARE, none) {
         return Ok((d, c, "hardware"));
     }
-    let (d, c) = attempt(D3D_DRIVER_TYPE_WARP, base).context("D3D11CreateDevice (WARP)")?;
+    let (d, c) = try_device(D3D_DRIVER_TYPE_WARP, none).context("D3D11CreateDevice (WARP)")?;
     Ok((d, c, "WARP (software)"))
 }
 
@@ -228,7 +246,88 @@ impl Renderer {
             visual.SetContent(&swapchain)?;
             target.SetRoot(&visual)?;
             dcomp.Commit()?;
+            let bar_layer = bars::BarLayer::new(&dcomp, &visual, scale)
+                .map_err(|e| eprintln!("[render] bar DirectComposition tidak tersedia, pakai shader: {e:#}"))
+                .ok();
+            let back: ID3D11Texture2D = swapchain.GetBuffer(0)?;
+            let output = Output::Window(Composition {
+                swapchain,
+                waitable,
+                dcomp,
+                _target: target,
+                _visual: visual,
+            });
+            Self::build((device, context, adapter), &back, output, bar_layer, size, scale)
+        }
+    }
 
+    /// Renderer tanpa jendela dengan rasterizer perangkat lunak Windows (WARP): hasilnya sama di
+    /// semua komputer, jadi bisa dibandingkan dengan gambar acuan.
+    #[cfg(test)]
+    pub fn offscreen(size: (u32, u32), scale: f32) -> Result<Self> {
+        let (device, context) = try_device(D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0))
+            .context("D3D11CreateDevice (WARP)")?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size.0,
+            Height: size.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut back = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut back))? };
+        let back = back.unwrap();
+        let output = Output::Texture(back.clone());
+        Self::build((device, context, "WARP (test)"), &back, output, None, size, scale)
+    }
+
+    /// Piksel frame terakhir (BGRA premultiplied, rapat tanpa padding baris).
+    #[cfg(test)]
+    pub fn read_pixels(&self) -> Result<Vec<u8>> {
+        let Output::Texture(back) = &self.output else {
+            return Err(anyhow!("hanya untuk renderer offscreen"));
+        };
+        unsafe {
+            let device = self.context.GetDevice()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            back.GetDesc(&mut desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut staging = None;
+            device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+            let staging = staging.unwrap();
+            self.context.CopyResource(&staging, back);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let row = self.size.0 as usize * 4;
+            let mut out = Vec::with_capacity(row * self.size.1 as usize);
+            for y in 0..self.size.1 as usize {
+                let line = (mapped.pData as *const u8).add(y * mapped.RowPitch as usize);
+                out.extend_from_slice(std::slice::from_raw_parts(line, row));
+            }
+            self.context.Unmap(&staging, 0);
+            Ok(out)
+        }
+    }
+
+    /// Shader, buffer, dan Direct2D; sama untuk jendela dan tekstur.
+    fn build(
+        (device, context, adapter): (ID3D11Device, ID3D11DeviceContext, &'static str),
+        back: &ID3D11Texture2D,
+        output: Output,
+        bar_layer: Option<bars::BarLayer>,
+        size: (u32, u32),
+        scale: f32,
+    ) -> Result<Self> {
+        unsafe {
+            let dxgi_device: IDXGIDevice = device.cast()?;
             let vs_blob = compile(s!("vs_main"), s!("vs_5_0"))?;
             let ps_blob = compile(s!("ps_main"), s!("ps_5_0"))?;
             let ps_content_blob = compile(s!("ps_content"), s!("ps_5_0"))?;
@@ -261,9 +360,8 @@ impl Renderer {
             let mut constants = None;
             device.CreateBuffer(&cb_desc, None, Some(&mut constants))?;
 
-            let back: ID3D11Texture2D = swapchain.GetBuffer(0)?;
             let mut rtv = None;
-            device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
+            device.CreateRenderTargetView(back, None, Some(&mut rtv))?;
 
             let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(
                 D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -308,14 +406,10 @@ impl Renderer {
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let cache = ContentCache::new(&d2d_factory, dwrite, &d2d)?;
-            let bar_layer = bars::BarLayer::new(&dcomp, &visual, scale)
-                .map_err(|e| eprintln!("[render] bar DirectComposition tidak tersedia, pakai shader: {e:#}"))
-                .ok();
 
             let renderer = Self {
                 context,
-                swapchain,
-                waitable,
+                output,
                 rtv: rtv.unwrap(),
                 vs: vs.unwrap(),
                 ps: ps.unwrap(),
@@ -333,9 +427,6 @@ impl Renderer {
                 scale,
                 adapter,
                 bar_layer,
-                _dcomp: dcomp,
-                _target: target,
-                _visual: visual,
             };
             renderer.warm_up()?;
             Ok(renderer)
@@ -353,7 +444,20 @@ impl Renderer {
     }
 
     pub fn waitable(&self) -> Option<HANDLE> {
-        self.waitable
+        match &self.output {
+            Output::Window(c) => c.waitable,
+            #[cfg(test)]
+            Output::Texture(_) => None,
+        }
+    }
+
+    /// Device komposisi jendela island (untuk jendela tambahan di belakangnya).
+    fn dcomp(&self) -> Option<&IDCompositionDevice> {
+        match &self.output {
+            Output::Window(c) => Some(&c.dcomp),
+            #[cfg(test)]
+            Output::Texture(_) => None,
+        }
     }
 
     /// `true` jika bar visualizer ditangani DirectComposition (tidak butuh frame penuh).
@@ -451,14 +555,25 @@ impl Renderer {
             self.last_fingerprint = None;
         }
 
+        // Mode notch: kotak diperpanjang melewati tepi layar, jadi sudut atasnya tidak terlihat.
+        let (top, extend) = if g.notch {
+            (shape::notch_shift(s) as f32, notch_extend(g))
+        } else {
+            (0.0, 0.0)
+        };
         let constants = Constants {
-            pill: [g.cx * s, g.cy * s, g.hw * s, g.hh * s],
+            pill: [
+                g.cx * s,
+                (g.cy - extend / 2.0) * s,
+                g.hw * s,
+                (g.hh + extend / 2.0) * s,
+            ],
             bubble: match g.bubble {
                 Some((x, y, r)) => [x * s, y * s, r * s, 1.0],
                 None => [0.0; 4],
             },
-            params: [g.radius * s, g.gooey * s, 0.28, 12.0 * s],
-            extra: [g.opacity, self.outline, 0.0, 0.0],
+            params: [g.radius * s, g.gooey * s, 0.28, shape::SHADOW * s],
+            extra: [g.opacity, self.outline, top, shape::SHOULDER * s],
             bar_color,
             bar_info: [bar_count, 0.0, 0.0, 0.0],
             bars,
@@ -500,10 +615,11 @@ impl Renderer {
                 ctx.PSSetShaderResources(0, Some(&[None]));
             }
 
-            self.swapchain
-                .Present(1, DXGI_PRESENT(0))
-                .ok()
-                .context("Present")?;
+            match &self.output {
+                Output::Window(c) => c.swapchain.Present(1, DXGI_PRESENT(0)).ok().context("Present")?,
+                #[cfg(test)]
+                Output::Texture(_) => {}
+            }
         }
         Ok(())
     }
@@ -657,6 +773,11 @@ impl Renderer {
         }
         Ok(())
     }
+}
+
+/// Perpanjangan bentuk ke atas (DIP) di mode notch: cukup untuk menyembunyikan sudut atas.
+fn notch_extend(g: &ShapeGeometry) -> f32 {
+    g.radius + shape::TOP
 }
 
 fn is_bars(p: &Placed) -> bool {

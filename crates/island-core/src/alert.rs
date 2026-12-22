@@ -34,6 +34,12 @@ pub enum AlertKind {
     Brightness {
         level: f32,
     },
+    /// Posisi lagu digeser dengan Shift+scroll (detik).
+    Seek {
+        position: f64,
+        duration: f64,
+        forward: bool,
+    },
     Mic {
         muted: bool,
     },
@@ -156,7 +162,7 @@ impl AlertKind {
     /// Berapa lama alert tampil setelah perubahan terakhir (detik).
     pub fn duration(&self) -> f64 {
         match self {
-            AlertKind::Volume { .. } | AlertKind::Brightness { .. } => 1.6,
+            AlertKind::Volume { .. } | AlertKind::Brightness { .. } | AlertKind::Seek { .. } => 1.6,
             AlertKind::Unlocked => 1.8,
             AlertKind::Notification { call: true, .. } => 15.0,
             AlertKind::Notification { .. } => 5.0,

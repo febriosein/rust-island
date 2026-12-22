@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 island-config.workspace = true
+island-display.workspace = true
 eframe = "0.38"
 
 [dependencies.windows]

@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
-use island_config::{ClickAction, Config, HotkeySpec, Language, TEXT_SCALE_RANGE, Toggle};
+use island_config::{ClickAction, Config, HotkeySpec, IslandStyle, Language, TEXT_SCALE_RANGE, Toggle};
+use island_display::{Choice, Monitor};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::Globalization::{GetUserDefaultGeoName, GetUserDefaultUILanguage};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -22,6 +23,8 @@ const TITLE_EN: &str = "Island untuk Windows — Settings";
 const SAVE_DELAY: Duration = Duration::from_millis(300);
 /// Periksa perubahan file dari luar (diedit tangan / menu island).
 const RELOAD_CHECK: Duration = Duration::from_millis(1500);
+/// Selang pembaruan daftar monitor selagi halaman Umum terbuka.
+const MONITOR_CHECK: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -73,6 +76,8 @@ struct SettingsApp {
     confirm_reset: bool,
     title_en: bool,
     auto_en: bool,
+    monitors: Vec<Monitor>,
+    next_monitor_check: Instant,
 }
 
 /// Bahasa untuk pilihan "otomatis" (bahasa tampilan / region Windows), dihitung sekali.
@@ -121,6 +126,8 @@ impl SettingsApp {
             confirm_reset: false,
             title_en,
             auto_en,
+            monitors: island_display::list(),
+            next_monitor_check: Instant::now() + MONITOR_CHECK,
         }
     }
 
@@ -202,6 +209,90 @@ impl SettingsApp {
 
     // ------------------------------------------------------------------ halaman
 
+    /// Pilihan monitor: utama, ikuti app aktif, atau salah satu yang tersambung.
+    fn monitor_picker(&mut self, ui: &mut egui::Ui) {
+        if Instant::now() >= self.next_monitor_check {
+            self.next_monitor_check = Instant::now() + MONITOR_CHECK;
+            self.monitors = island_display::list();
+        }
+        let en = self.en();
+        let monitors = &self.monitors;
+        let value = &mut self.config.island.monitor;
+        let choice = Choice::parse(value);
+        let primary = if en { "Main display" } else { "Monitor utama" };
+        let active = if en {
+            "Follow the active app"
+        } else {
+            "Ikuti app aktif"
+        };
+        let connected = match &choice {
+            Choice::Id(id) => island_display::find(monitors, id),
+            _ => None,
+        };
+        let selected = match (&choice, connected) {
+            (Choice::Primary, _) => primary.to_string(),
+            (Choice::Active, _) => active.to_string(),
+            (Choice::Id(_), Some(m)) => monitor_label(m, monitors, en),
+            (Choice::Id(_), None) => if en {
+                "Chosen display (not connected)"
+            } else {
+                "Monitor pilihan (tidak tersambung)"
+            }
+            .to_string(),
+        };
+        ui.label(if en {
+            "Show the island on"
+        } else {
+            "Tampilkan island di"
+        });
+        egui::ComboBox::from_id_salt("monitor")
+            .selected_text(selected)
+            .width(280.0)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(choice == Choice::Primary, primary).clicked() {
+                    *value = island_display::PRIMARY.into();
+                }
+                if ui.selectable_label(choice == Choice::Active, active).clicked() {
+                    *value = island_display::ACTIVE.into();
+                }
+                ui.separator();
+                for m in monitors {
+                    let on = connected.is_some_and(|c| c.id == m.id);
+                    if ui.selectable_label(on, monitor_label(m, monitors, en)).clicked() {
+                        *value = m.id.clone();
+                    }
+                }
+            });
+        let help = match (&choice, connected) {
+            (Choice::Id(_), None) => {
+                if en {
+                    "The island is on the main display until this one is connected again."
+                } else {
+                    "Island berada di monitor utama sampai monitor ini tersambung lagi."
+                }
+            }
+            (Choice::Active, _) => {
+                if en {
+                    "Moves when you switch to an app on another display."
+                } else {
+                    "Pindah saat Anda beralih ke app di monitor lain."
+                }
+            }
+            _ if monitors.len() < 2 => {
+                if en {
+                    "Only one display is connected."
+                } else {
+                    "Hanya satu monitor yang tersambung."
+                }
+            }
+            _ => "",
+        };
+        if !help.is_empty() {
+            ui.label(RichText::new(help).weak().size(12.5));
+        }
+        ui.add_space(6.0);
+    }
+
     fn page_general(&mut self, ui: &mut egui::Ui) {
         let en = self.en();
         let c = &mut self.config;
@@ -267,6 +358,28 @@ impl SettingsApp {
         }
 
         heading(ui, "Island");
+        self.monitor_picker(ui);
+        let c = &mut self.config;
+        ui.label(if en { "Style" } else { "Gaya" });
+        ui.radio_value(
+            &mut c.island.style,
+            IslandStyle::Pill,
+            if en {
+                "Floating pill (like iPhone)"
+            } else {
+                "Pil mengambang (seperti iPhone)"
+            },
+        );
+        ui.radio_value(
+            &mut c.island.style,
+            IslandStyle::Notch,
+            if en {
+                "Notch, attached to the top edge"
+            } else {
+                "Notch, menempel ke tepi atas layar"
+            },
+        );
+        ui.add_space(6.0);
         ui.label(if en { "Clicking the pill" } else { "Klik pada pil" });
         ui.radio_value(
             &mut c.island.click,
@@ -285,6 +398,15 @@ impl SettingsApp {
             } else {
                 "Membuka app musik, tahan untuk membuka island (seperti iPhone)"
             },
+        );
+        ui.label(
+            RichText::new(if en {
+                "Touch and pen always work like iPhone: tap opens the app, hold expands."
+            } else {
+                "Sentuhan dan pena selalu seperti iPhone: ketuk membuka app, tahan membuka island."
+            })
+            .weak()
+            .size(12.5),
         );
         ui.add_space(6.0);
         check(
@@ -309,7 +431,11 @@ impl SettingsApp {
             } else {
                 "Scroll di atas island mengubah volume"
             },
-            "",
+            if en {
+                "Shift+scroll always skips forward or back in the song."
+            } else {
+                "Shift+scroll selalu memajukan atau memundurkan lagu."
+            },
         );
         check(
             ui,
@@ -386,6 +512,20 @@ impl SettingsApp {
                     "Moves with the sound being played (read in memory only, never recorded)."
                 } else {
                     "Bergerak mengikuti suara yang diputar (dibaca di memori saja, tidak direkam)."
+                },
+            );
+            check(
+                ui,
+                &mut c.absorb,
+                if en {
+                    "Artwork flies into the island"
+                } else {
+                    "Sampul lagu terbang ke island"
+                },
+                if en {
+                    "When music starts and the app's window is visible."
+                } else {
+                    "Saat musik mulai dan jendela appnya terlihat."
                 },
             );
             ui.add_space(6.0);
@@ -1076,6 +1216,18 @@ impl eframe::App for SettingsApp {
             self.save_now();
         }
     }
+}
+
+/// Nama monitor untuk pemilih, mis. "1. LG ULTRAGEAR (2560 × 1440)". Nomor = urutan dari kiri.
+fn monitor_label(m: &Monitor, all: &[Monitor], en: bool) -> String {
+    let name = match (m.internal, m.name.as_str()) {
+        (true, _) if en => "Built-in display",
+        (true, _) => "Layar bawaan",
+        (false, "") => &m.device,
+        (false, name) => name,
+    };
+    let number = all.iter().position(|x| x.id == m.id).map_or(0, |i| i + 1);
+    format!("{number}. {name} ({} × {})", m.width, m.height)
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {

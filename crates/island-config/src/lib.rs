@@ -108,9 +108,23 @@ impl Default for General {
     }
 }
 
+/// Cara island duduk di layar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IslandStyle {
+    /// Pil mengambang sedikit di bawah tepi atas (Dynamic Island).
+    #[default]
+    Pill,
+    /// Menempel ke tepi atas layar, seperti notch.
+    Notch,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Island {
+    pub style: IslandStyle,
+    /// `primary`, `active` (ikuti app aktif), atau id monitor (lihat crate `island-display`).
+    pub monitor: String,
     pub click: ClickAction,
     pub hide_in_fullscreen: bool,
     /// Detik sebelum island menutup sendiri setelah kursor keluar.
@@ -122,6 +136,8 @@ pub struct Island {
 impl Default for Island {
     fn default() -> Self {
         Self {
+            style: IslandStyle::Pill,
+            monitor: "primary".into(),
             click: ClickAction::Expand,
             hide_in_fullscreen: true,
             auto_collapse: 1.6,
@@ -136,6 +152,8 @@ impl Default for Island {
 pub struct Media {
     pub enabled: bool,
     pub visualizer: bool,
+    /// Sampul lagu terbang dari jendela app ke island saat musik mulai.
+    pub absorb: bool,
     /// Detik media yang dijeda tetap tampil.
     pub linger: f64,
 }
@@ -145,6 +163,7 @@ impl Default for Media {
         Self {
             enabled: true,
             visualizer: true,
+            absorb: true,
             linger: 60.0,
         }
     }
@@ -363,6 +382,10 @@ impl Config {
     pub fn sanitized(mut self) -> Self {
         let i = &mut self.island;
         i.auto_collapse = finite_or(i.auto_collapse, 1.6).clamp(0.3, 30.0);
+        i.monitor = i.monitor.trim().to_string();
+        if i.monitor.is_empty() {
+            i.monitor = Island::default().monitor;
+        }
         self.media.linger = finite_or(self.media.linger, 60.0).clamp(0.0, 3600.0);
         self.notifications.duration = finite_or(self.notifications.duration, 5.0).clamp(1.0, 60.0);
         let a = &mut self.accessibility;
@@ -446,9 +469,33 @@ pub fn load_or_create(path: &Path) -> Loaded {
     }
 }
 
-/// Simpan `config` ke `path`, mempertahankan komentar & susunan file yang ada.
+/// Isi file config, atau `None` bila filenya tidak ada. File yang tidak bisa dibaca adalah error,
+/// bukan file kosong: file kosong berarti semua pengaturan bawaan.
+pub fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Seperti [`Config::parse`], untuk isi file mentah (harus UTF-8).
+pub fn parse_bytes(bytes: &[u8]) -> Result<Config, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "file harus disimpan sebagai UTF-8".to_string())?;
+    Config::parse(text)
+}
+
+/// Simpan `config` ke `path`, mempertahankan komentar & susunan file yang ada. File lama yang tidak
+/// valid (mis. salah ketik) disalin dulu ke `config.toml.bak`, karena isinya akan diganti.
 pub fn save(path: &Path, config: &Config) -> std::io::Result<()> {
-    let existing = std::fs::read_to_string(path).unwrap_or_else(|_| TEMPLATE.to_string());
+    let existing = match read_bytes(path)? {
+        Some(bytes) if parse_bytes(&bytes).is_err() => {
+            std::fs::copy(path, path.with_extension("toml.bak"))?;
+            String::from_utf8(bytes).unwrap_or_else(|_| TEMPLATE.to_string())
+        }
+        Some(bytes) => String::from_utf8(bytes).map_err(std::io::Error::other)?,
+        None => TEMPLATE.to_string(),
+    };
     let text = save_into(&existing, config).map_err(std::io::Error::other)?;
     write_atomic(path, &text)
 }
@@ -502,8 +549,105 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saving_over_a_broken_file_keeps_a_backup() {
+        let dir = std::env::temp_dir().join(format!("island-config-bak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, bak) = (dir.join("config.toml"), dir.join("config.toml.bak"));
+        let mut config = Config::default();
+        config.notifications.duration = 9.0;
+
+        // File valid: tidak ada cadangan.
+        save(&path, &config).unwrap();
+        save(&path, &config).unwrap();
+        assert!(!bak.exists());
+
+        // Salah ketik, nilai bertipe salah, dan UTF-16: isi lama tetap ada di cadangan.
+        let utf16: Vec<u8> = TEMPLATE.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for broken in [
+            b"[island\nstyle = 3".to_vec(),
+            b"[media]\nlinger = \"lama\"\n".to_vec(),
+            utf16,
+        ] {
+            std::fs::write(&path, &broken).unwrap();
+            assert!(parse_bytes(&broken).is_err());
+            save(&path, &config).unwrap();
+            assert_eq!(std::fs::read(&bak).unwrap(), broken);
+            let saved = read_bytes(&path).unwrap().unwrap();
+            assert_eq!(parse_bytes(&saved).unwrap(), config);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn template_is_the_default() {
         assert_eq!(Config::parse(TEMPLATE).unwrap(), Config::default());
+    }
+
+    /// Fuzzing: file config yang rusak atau aneh menghasilkan error, bukan panic, dan nilai yang
+    /// lolos selalu di dalam batasnya.
+    #[test]
+    fn damaged_config_never_panics_and_stays_in_range() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed >> 8
+        };
+        let junk = [
+            "nan",
+            "inf",
+            "-1",
+            "1e308",
+            "\"",
+            "[",
+            "]",
+            "=",
+            "#",
+            "\n",
+            "true",
+            "99999999999999999999",
+            "é",
+        ];
+        let mut accepted = 0;
+        for _ in 0..3000 {
+            let mut chars: Vec<char> = TEMPLATE.chars().collect();
+            for _ in 0..1 + next() % 3 {
+                if chars.is_empty() {
+                    break;
+                }
+                let at = next() as usize % chars.len();
+                match next() % 4 {
+                    0 => drop(chars.remove(at)),
+                    1 => chars.truncate(at.max(1)),
+                    2 => drop(chars.splice(at..at, junk[next() as usize % junk.len()].chars())),
+                    _ => {
+                        // Ganti seluruh nilai di baris itu.
+                        let end = (at..chars.len())
+                            .find(|&i| chars[i] == '\n')
+                            .unwrap_or(chars.len());
+                        if let Some(eq) = (0..end).rev().find(|&i| chars[i] == '=') {
+                            chars.splice(
+                                eq + 1..end.max(eq + 1),
+                                junk[next() as usize % junk.len()].chars(),
+                            );
+                        }
+                    }
+                }
+            }
+            let text: String = chars.into_iter().collect();
+            let Ok(c) = Config::parse(&text) else { continue };
+            accepted += 1;
+            assert!((0.3..=30.0).contains(&c.island.auto_collapse), "{text}");
+            assert!((0.0..=3600.0).contains(&c.media.linger), "{text}");
+            assert!((1.0..=60.0).contains(&c.notifications.duration), "{text}");
+            assert!((TEXT_SCALE_RANGE.0..=TEXT_SCALE_RANGE.1).contains(&c.accessibility.text_scale));
+            assert!(!c.timer.presets.is_empty() && c.timer.presets.len() <= 8);
+            for key in [&c.hotkeys.quit, &c.hotkeys.timer, &c.hotkeys.expand] {
+                let _ = HotkeySpec::parse(key);
+            }
+        }
+        assert!(accepted > 300, "mutasinya terlalu kasar: {accepted} diterima");
     }
 
     #[test]
@@ -540,6 +684,11 @@ mod tests {
         assert_eq!(c.accessibility.text_scale, TEXT_SCALE_RANGE.1);
         assert_eq!(c.island.auto_collapse, 0.3);
         assert_eq!(c.timer.presets, vec![3, 5]);
+        let c = Config::parse("[island]\nmonitor = \"  \"\n").unwrap();
+        assert_eq!(c.island.monitor, "primary", "kosong = monitor utama");
+        assert_eq!(c.island.style, IslandStyle::Pill);
+        let c = Config::parse("[island]\nstyle = \"notch\"\n").unwrap();
+        assert_eq!(c.island.style, IslandStyle::Notch);
     }
 
     #[test]

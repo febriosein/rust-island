@@ -32,6 +32,11 @@ build tidak punya Inno Setup, NSIS, atau WiX.
 - **Ikon exe**: `packaging\island.ico` (dibuat `make-icon.ps1`; DIB 32-bit untuk ukuran kecil,
   PNG untuk 256 px) disematkan ke island.exe, island-settings.exe, dan setup lewat file `.res`
   yang ditulis `build.rs` (`packaging\winres.rs`) dan diterima langsung oleh linker MSVC.
+- **Runtime Visual C++ ditautkan ke dalam exe** (`crt-static` di `.cargo/config.toml`, sejak 0.9.2).
+  Sampai 0.9.1 semua exe, termasuk Setup, mengimpor `VCRUNTIME140.dll`, yang tidak ada di Windows
+  yang masih bersih; di mesin pengembang tidak terlihat karena runtime-nya sudah terpasang.
+  `build-dist.ps1` dan `build-msix.ps1` sekarang gagal bila ada exe yang masih membutuhkannya
+  (`check-runtime.ps1`).
 - Build workspace biasa membuat installer dengan payload kosong, sehingga test dan clippy tetap
   cepat. Installer berisi hanya dibuat oleh `build-dist.ps1`.
 - **Rilis lewat tag** (`.github/workflows/release.yml`): push tag `v<versi>`, atau jalankan

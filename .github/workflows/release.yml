@@ -112,7 +112,8 @@ jobs:
             notes="$RUNNER_TEMP/notes.md"
             object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')"
             {
-              # Pesan tag beranotasi (git tag -a $TAG -F catatan.md) menjadi pembuka catatan rilis.
+              # Pesan tag beranotasi (git tag -a --cleanup=verbatim $TAG -F catatan.md) menjadi pembuka catatan rilis;
+              # tanpa --cleanup=verbatim, baris judul yang diawali # dibuang git.
               if [[ "$object" == "tag "* ]]; then
                 gh api "repos/$GITHUB_REPOSITORY/git/tags/${object#tag }" --jq .message
                 echo

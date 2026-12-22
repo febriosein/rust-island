@@ -13,6 +13,11 @@ autostart = false
 check_updates = true
 
 [island]
+# Gaya: "pill" (pil mengambang, seperti iPhone) atau "notch" (menempel ke tepi atas layar).
+style = "pill"
+# Monitor tempat island tampil: "primary" (monitor utama), "active" (ikuti app aktif), atau id satu
+# monitor (paling mudah dipilih dari Settings). Bila monitornya dicabut, island pindah ke monitor utama.
+monitor = "primary"
 # Klik pil: "expand" (buka/tutup island) atau "open_app" (seperti iPhone: buka app, tahan = buka island).
 click = "expand"
 # Sembunyikan island saat ada game / video layar penuh.
@@ -29,6 +34,8 @@ swipe_to_hide = true
 enabled = true
 # Bar visualizer yang bergerak mengikuti musik.
 visualizer = true
+# Saat musik mulai, sampul lagu terbang dari jendela app ke island.
+absorb = true
 # Detik media yang dijeda tetap tampil.
 linger = 60.0
 

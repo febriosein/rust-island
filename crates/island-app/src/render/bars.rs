@@ -236,12 +236,12 @@ impl BarLayer {
     }
 }
 
-/// Isi surface DirectComposition dengan warna solid (premultiplied).
-fn fill_surface(
+/// Gambar ke surface DirectComposition dengan Direct2D (satuan piksel). `draw` menerima sudut
+/// kiri-atas area gambarnya, karena surface bisa menumpang di tekstur yang lebih besar.
+pub(super) fn draw_surface(
     d2d: &ID2D1DeviceContext,
     surface: &IDCompositionSurface,
-    size: (u32, u32),
-    color: Color,
+    draw: impl FnOnce(&ID2D1DeviceContext, f32, f32) -> Result<()>,
 ) -> Result<()> {
     unsafe {
         let mut offset = POINT::default();
@@ -265,34 +265,47 @@ fn fill_surface(
             d2d.SetDpi(96.0, 96.0);
             d2d.BeginDraw();
             d2d.SetTransform(&Matrix3x2::identity());
-            d2d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-            let brush = d2d.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    r: color.r,
-                    g: color.g,
-                    b: color.b,
-                    a: color.a,
-                },
-                None,
-            )?;
-            let (x, y) = (offset.x as f32, offset.y as f32);
-            d2d.FillRectangle(
-                &D2D_RECT_F {
-                    left: x,
-                    top: y,
-                    right: x + size.0 as f32,
-                    bottom: y + size.1 as f32,
-                },
-                &brush,
-            );
-            d2d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            let drawn = draw(d2d, offset.x as f32, offset.y as f32);
             let end = d2d.EndDraw(None, None);
             d2d.SetTarget(&previous);
             d2d.SetDpi(dx, dy);
+            drawn?;
             end?;
             Ok(())
         })();
         surface.EndDraw()?;
         result
     }
+}
+
+/// Isi surface DirectComposition dengan warna solid (premultiplied).
+fn fill_surface(
+    d2d: &ID2D1DeviceContext,
+    surface: &IDCompositionSurface,
+    size: (u32, u32),
+    color: Color,
+) -> Result<()> {
+    draw_surface(d2d, surface, |d2d, x, y| unsafe {
+        let brush = d2d.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: color.r,
+                g: color.g,
+                b: color.b,
+                a: color.a,
+            },
+            None,
+        )?;
+        d2d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        d2d.FillRectangle(
+            &D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + size.0 as f32,
+                bottom: y + size.1 as f32,
+            },
+            &brush,
+        );
+        d2d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        Ok(())
+    })
 }

@@ -1558,18 +1558,20 @@ dependencies = [
 
 [[package]]
 name = "island-anim"
-version = "0.9.1"
+version = "0.9.2"
 
 [[package]]
 name = "island-app"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "island-anim",
  "island-config",
  "island-core",
+ "island-display",
  "island-ipc",
  "island-providers",
+ "png",
  "serde_json",
  "windows 0.101.0",
  "windows-collections 0.101.0",
@@ -1579,7 +1581,7 @@ dependencies = [
 
 [[package]]
 name = "island-config"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "serde",
  "toml_edit",
@@ -1587,14 +1589,21 @@ dependencies = [
 
 [[package]]
 name = "island-core"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "island-anim",
 ]
 
 [[package]]
+name = "island-display"
+version = "0.9.2"
+dependencies = [
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "island-ipc"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1602,7 +1611,7 @@ dependencies = [
 
 [[package]]
 name = "island-providers"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "island-core",
@@ -1614,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "island-sdk"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "island-ipc",
  "serde_json",
@@ -1622,16 +1631,17 @@ dependencies = [
 
 [[package]]
 name = "island-settings"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "eframe",
  "island-config",
+ "island-display",
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "island-setup"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1842,7 +1852,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "media-probe"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "windows 0.101.0",
@@ -1987,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "notif-probe"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "windows 0.101.0",
@@ -3205,7 +3215,7 @@ dependencies = [
 
 [[package]]
 name = "system-probe"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "island-providers",
 ]

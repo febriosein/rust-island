@@ -1,0 +1,5 @@
+# Runtime Visual C++ ditautkan ke dalam exe. Tanpa ini semua program butuh VCRUNTIME140.dll, yang
+# tidak ada di Windows yang masih bersih, sehingga installer dan island gagal dibuka di sana.
+# (Variabel lingkungan RUSTFLAGS menimpa pengaturan ini; packaging\build-dist.ps1 memeriksanya.)
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

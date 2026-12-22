@@ -765,6 +765,31 @@ fn alert_nodes(a: &Alert, r: Rect, now: f64) -> Vec<Node> {
             level_bar(*level),
             trailing("alert-value", percent(*level), Color::DIM, 46.0),
         ],
+        AlertKind::Seek {
+            position,
+            duration,
+            forward,
+        } => {
+            // Lagu di atas satu jam (podcast, mix) butuh tempat untuk "1:23:45".
+            let time_w = if *duration >= 3600.0 { 64.0 } else { 46.0 };
+            vec![
+                icon(if *forward { Glyph::Next } else { Glyph::Previous }, Color::WHITE),
+                Node::new(
+                    Key::of("alert-level"),
+                    Rect::new(
+                        label_x,
+                        r.center_y() - 8.0,
+                        r.right() - pad - time_w - 8.0 - label_x,
+                        16.0,
+                    ),
+                    Content::Progress {
+                        value: (position / duration.max(1.0)).clamp(0.0, 1.0) as f32,
+                        tint: Color::WHITE,
+                    },
+                ),
+                trailing("alert-value", format::clock(*position), Color::DIM, time_w),
+            ]
+        }
         // Gaya "Silent" iPhone: lencana kapsul merah berisi ikon putih + teks status merah.
         AlertKind::Mic { muted: true } => {
             // Ukuran lencana iPhone ±53×23 pt, 9 pt dari tepi kiri.
@@ -1980,6 +2005,11 @@ mod alert_tests {
                 muted: true,
             },
             AlertKind::Brightness { level: 0.8 },
+            AlertKind::Seek {
+                position: 4980.0,
+                duration: 7200.0,
+                forward: true,
+            },
             AlertKind::Mic { muted: true },
             AlertKind::OutputDevice {
                 name: "WH-1000XM4 dengan nama yang panjang sekali".into(),

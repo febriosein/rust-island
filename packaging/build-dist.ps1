@@ -58,6 +58,7 @@ $env:ISLAND_SETUP_PAYLOAD = $payload
 try { Invoke-Cargo @('build', '--release', '-p', 'island-setup') } finally { Remove-Item Env:ISLAND_SETUP_PAYLOAD }
 $setup = Join-Path $dist "DynamicIsland-$version-Setup.exe"
 Copy-Item (Join-Path $release 'island-setup.exe') $setup -Force
+& (Join-Path $PSScriptRoot 'check-runtime.ps1') -Files (@($files.Values | Where-Object { $_ -like '*.exe' }) + $setup)
 
 # 4. ZIP portable.
 $name = "DynamicIsland-$version"

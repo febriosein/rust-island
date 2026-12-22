@@ -11,7 +11,8 @@ cbuffer Island : register(b0)
     float4 pill;      // center.xy, halfSize.xy (px)
     float4 bubble;    // center.xy, radius, enabled (>0.5)
     float4 params;    // radius sudut, k gooey, alpha bayangan, sebaran bayangan (px)
-    float4 extra;     // opacity keseluruhan, garis tepi kontras tinggi (px), -, -
+    float4 extra;     // opacity keseluruhan, garis tepi kontras tinggi (px),
+                      // mode notch: tepi atas layar (px; 0 = pil mengambang), jari-jari bahu (px)
     float4 bar_color; // rgb premultiplied, alpha
     float4 bar_info;  // jumlah bar, -, -, -
     float4 bars[5];   // x, y, w, h (px)
@@ -35,12 +36,23 @@ float smin(float a, float b, float k)
     return lerp(b, a, h) - k * h * (1.0 - h);
 }
 
+// Gabungan dua bidang dengan sudut dalam membulat berjari-jari r (busur lingkaran).
+float round_union(float a, float b, float r)
+{
+    float2 u = max(float2(r - a, r - b), 0.0);
+    return max(r, min(a, b)) - length(u);
+}
+
 float shape(float2 p)
 {
     float d = sd_round_box(p - pill.xy, pill.zw, params.x);
     if (bubble.w > 0.5)
     {
-        float dc = length(p - bubble.xy) - bubble.z;
+        float2 q = p - bubble.xy;
+        // Mode notch: lingkaran memanjang lurus sampai tepi atas.
+        if (extra.z > 0.0)
+            q.y = max(q.y, 0.0);
+        float dc = length(q) - bubble.z;
         d = params.y > 0.001 ? smin(d, dc, params.y) : min(d, dc);
     }
     return d;
@@ -49,7 +61,11 @@ float shape(float2 p)
 float4 ps_main(float4 pos : SV_Position) : SV_Target
 {
     float2 p = pos.xy;
+    bool notch = extra.z > 0.0;
     float d = shape(p);
+    // Mode notch: menyatu dengan tepi layar lewat "bahu" cekung di kiri dan kanan.
+    if (notch)
+        d = round_union(d, p.y - extra.z, max(extra.w, 0.001));
 
     // Anti-aliasing analitik: lebar transisi = 1 piksel layar.
     float aa = max(fwidth(d), 1e-4);
@@ -69,11 +85,16 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target
         float w = extra.y;
         ring = saturate(0.5 - (abs(d + w * 0.5) - w * 0.5) / aa) * extra.x;
     }
+    // Di atas tepi layar (monitor lain di atasnya) tidak digambar apa pun.
+    if (notch && p.y < extra.z)
+        return 0.0;
     return float4(ring, ring, ring, max(a, ring)); // premultiplied
 }
 
 float4 ps_content(float4 pos : SV_Position) : SV_Target
 {
+    if (pos.y < extra.z)
+        return 0.0;
     float4 c = content.Load(int3(pos.xy, 0));
     float coverage = 0.0;
     int n = (int)bar_info.x;

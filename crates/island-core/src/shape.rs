@@ -10,6 +10,8 @@ pub const CANVAS_W: f32 = 480.0;
 pub const CANVAS_H: f32 = 240.0;
 /// Jarak pil dari tepi atas layar.
 pub const TOP: f32 = 10.0;
+/// Mode notch: lengkung cekung kecil di pertemuan sisi island dengan tepi layar.
+pub const SHOULDER: f32 = 8.0;
 pub const BAR_H: f32 = 37.0;
 pub const IDLE_W: f32 = 126.0;
 pub const ALERT_H: f32 = 37.0;
@@ -26,9 +28,23 @@ const MAX_RADIUS: f32 = 40.0;
 const BULGE_PER_SPEED: f32 = 0.0026;
 const BULGE_MAX: f32 = 1.8;
 const GOOEY: f32 = 14.0;
+/// Mode notch: sisi pil dan lingkaran kedua sejajar sampai ke atas, jadi perekatnya lebih tipis
+/// agar celah di antaranya tetap terlihat.
+const GOOEY_NOTCH: f32 = 6.0;
+/// Pil membengkak vertikal saat menyerap sampul lagu. Targetnya sedikit di atas ukuran iPhone
+/// (37 → 51 pt) karena pegasnya dibalik sebelum benar-benar sampai.
+const SWELL: f32 = 16.0;
+/// Sebaran bayangan di sekitar bentuk.
+pub const SHADOW: f32 = 12.0;
 const HOVER_SCALE: f32 = 1.035;
 const PRESS_SCALE: f32 = 0.965;
 const HIDDEN_SCALE: f32 = 0.8;
+
+/// Mode notch: jarak (px) kanvas digeser ke atas sehingga garis [`TOP`] jatuh di tepi layar.
+/// Dibulatkan ke bawah agar isi tidak pernah terpotong.
+pub fn notch_shift(scale: f32) -> i32 {
+    (TOP * scale).floor() as i32
+}
 
 fn compact_width(kind: ActivityKind) -> f32 {
     match kind {
@@ -184,6 +200,8 @@ pub struct ShapeGeometry {
     pub content_scale: f32,
     /// Geseran horizontal (gesture swipe); `cx` sudah termasuk geseran ini.
     pub shift_x: f32,
+    /// Menempel ke tepi atas layar: sisi atas lurus sampai ke tepi, bukan membulat.
+    pub notch: bool,
 }
 
 impl ShapeGeometry {
@@ -213,6 +231,9 @@ pub struct ShapeAnim {
     press: Animated,
     /// Geseran horizontal saat island diseret (swipe).
     drag: Animated,
+    /// Tinggi tambahan sesaat (menyerap sampul lagu).
+    swell: Animated,
+    notch: bool,
 }
 
 impl ShapeAnim {
@@ -228,7 +249,30 @@ impl ShapeAnim {
             hover: Animated::new(1.0).with_epsilon(0.0002),
             press: Animated::new(1.0).with_epsilon(0.0002),
             drag: Animated::new(0.0).with_epsilon(0.01),
+            swell: Animated::new(0.0),
+            notch: false,
         }
+    }
+
+    /// Mulai (`true`) atau akhiri pembengkakan saat sampul lagu masuk ke island.
+    pub fn set_swell(&mut self, on: bool, now: f64, motion: &Motion) {
+        let (target, spring) = if on {
+            (SWELL, Spring::new(0.24, 1.0))
+        } else {
+            (0.0, Spring::new(0.36, 0.85))
+        };
+        if target != self.swell.target() {
+            self.swell.animate_to(target, motion.spring(spring), now);
+        }
+    }
+
+    /// Gaya notch (menempel tepi atas) atau pil mengambang.
+    pub fn set_notch(&mut self, on: bool) {
+        self.notch = on;
+    }
+
+    pub fn notch(&self) -> bool {
+        self.notch
     }
 
     pub fn target(&self) -> ShapeTarget {
@@ -315,7 +359,7 @@ impl ShapeAnim {
         }
     }
 
-    fn all(&self) -> [&Animated; 8] {
+    fn all(&self) -> [&Animated; 9] {
         [
             &self.w,
             &self.h,
@@ -325,6 +369,7 @@ impl ShapeAnim {
             &self.hover,
             &self.press,
             &self.drag,
+            &self.swell,
         ]
     }
 
@@ -342,6 +387,7 @@ impl ShapeAnim {
             &mut self.hover,
             &mut self.press,
             &mut self.drag,
+            &mut self.swell,
         ] {
             a.settle(now);
         }
@@ -376,15 +422,21 @@ impl ShapeAnim {
         let base_h = self.h.value(now).max(1.0);
         let pill = 1.0 - ((base_h - BAR_H) / 30.0).clamp(0.0, 1.0);
         let bulge = (self.w.velocity(now).abs() * BULGE_PER_SPEED).min(BULGE_MAX) * pill;
-        let h = (base_h + bulge) * scale;
+        let swell = self.swell.value(now);
+        let h = (base_h + bulge + swell).max(1.0) * scale;
         let p = self.split.value(now);
 
         let hw = w / 2.0;
         let hh = h / 2.0;
         let shift = p.clamp(0.0, 1.2) * (BUBBLE_GAP + BUBBLE_D) / 2.0;
-        let shift_x = self.drag.value(now);
+        // Kartu lebar yang terbuka selagi diseret: geseran dibatasi agar bentuk beserta bayangannya
+        // tidak terpotong tepi kanvas.
+        let room = (CANVAS_W / 2.0 - hw - shift - SHADOW).max(0.0);
+        let shift_x = self.drag.value(now).clamp(-room, room);
         let cx = CANVAS_W / 2.0 - shift + shift_x;
-        let cy = TOP + hh;
+        // Pil mengambang membengkak ke atas dan ke bawah; notch hanya bisa ke bawah.
+        let rise = if self.notch { 0.0 } else { swell / 2.0 * scale };
+        let cy = TOP + hh - rise;
         // Kapsul selama pendek; saat tinggi radius dibatasi agar sudut tetap terlihat "kontinu".
         let radius = hh.min(hw).min(MAX_RADIUS);
         let bubble = (p > 0.001).then(|| {
@@ -400,10 +452,11 @@ impl ShapeAnim {
             hh,
             radius,
             bubble,
-            gooey: GOOEY,
+            gooey: if self.notch { GOOEY_NOTCH } else { GOOEY },
             opacity: self.opacity.value(now).clamp(0.0, 1.0),
             content_scale: scale,
             shift_x,
+            notch: self.notch,
         }
     }
 }
@@ -460,6 +513,77 @@ mod tests {
                 b.x >= 0.0 && b.right() <= CANVAS_W && b.bottom() <= CANVAS_H,
                 "{p:?}"
             );
+        }
+    }
+
+    #[test]
+    fn notch_keeps_the_layout_and_only_changes_the_outline() {
+        let t = ShapeTarget::for_presentation(Presentation::Split {
+            primary: ActivityKind::Media,
+            secondary: ActivityKind::Timer,
+        });
+        let mut anim = ShapeAnim::new(t);
+        let pill = anim.geometry(0.0);
+        anim.set_notch(true);
+        let notch = anim.geometry(0.0);
+        assert!(notch.notch && !pill.notch);
+        assert_eq!((notch.pill(), notch.bubble), (pill.pill(), pill.bubble));
+        // Celah antara pil dan lingkaran kedua tetap terbuka (perekat < setengah celah).
+        assert!(notch.gooey / 4.0 < BUBBLE_GAP / 4.0);
+        // Garis TOP jatuh tepat di tepi layar atau sedikit di bawahnya, tidak pernah di atasnya.
+        for (scale, px) in [(1.0, 10), (1.25, 12), (1.5, 15), (1.75, 17), (2.0, 20)] {
+            assert_eq!(notch_shift(scale), px);
+            assert!(notch_shift(scale) as f32 <= TOP * scale);
+        }
+    }
+
+    #[test]
+    fn swell_grows_like_the_iphone_and_returns_exactly() {
+        let motion = Motion::default();
+        for notch in [false, true] {
+            let mut anim = ShapeAnim::new(ShapeTarget::for_presentation(Presentation::Idle));
+            anim.set_notch(notch);
+            let rest = anim.geometry(0.0);
+            anim.set_swell(true, 0.0, &motion);
+            let peak = anim.geometry(0.13);
+            anim.set_swell(false, 0.13, &motion);
+            assert!(
+                (49.0..53.0).contains(&(peak.hh * 2.0)),
+                "puncak {}",
+                peak.hh * 2.0
+            );
+            assert_eq!(peak.hw, rest.hw, "hanya vertikal");
+            let top = peak.cy - peak.hh;
+            assert!(if notch {
+                (top - TOP).abs() < 1e-3
+            } else {
+                top > 0.0 && top < TOP
+            });
+            anim.settle(3.0);
+            assert_eq!(anim.geometry(3.0), rest);
+        }
+    }
+
+    /// Ditemukan fuzzing: swipe tepat saat kartu terbuka mendorong pantulannya keluar kanvas.
+    #[test]
+    fn dragging_while_opening_stays_in_the_canvas() {
+        let motion = Motion::default();
+        for dx in [-400.0, 400.0] {
+            let mut anim = ShapeAnim::new(ShapeTarget::for_presentation(Presentation::Idle));
+            anim.set_drag(dx);
+            assert!(anim.geometry(0.0).shift_x.abs() > 40.0, "pil tetap bebas digeser");
+            anim.retarget(
+                ShapeTarget::for_presentation(Presentation::Expanded(ActivityKind::Media)),
+                0.0,
+                &motion,
+            );
+            for i in 0..200 {
+                let b = anim.geometry(i as f64 * 0.005).bounds();
+                assert!(
+                    b.x >= SHADOW - 0.01 && b.right() <= CANVAS_W - SHADOW + 0.01,
+                    "{b:?}"
+                );
+            }
         }
     }
 

@@ -344,3 +344,58 @@ mod tests {
         assert_eq!(resolve_language(Language::Id), Lang::Id);
     }
 }
+
+/// Argumen internal: island baru menunggu proses lama ini selesai sebelum mulai.
+pub const RESTART_ARG: &str = "--restart-from";
+
+/// Jalankan island baru dengan argumen yang sama; ia menunggu proses ini selesai, sehingga
+/// state (timer, stopwatch) sudah tersimpan dan pengunci satu-instance sudah lepas.
+pub fn spawn_replacement() -> std::io::Result<()> {
+    let args = restart_args(std::env::args().skip(1), std::process::id());
+    std::process::Command::new(std::env::current_exe()?)
+        .args(args)
+        .spawn()
+        .map(drop)
+}
+
+fn restart_args(current: impl Iterator<Item = String>, pid: u32) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = current;
+    while let Some(a) = current.next() {
+        if a == RESTART_ARG {
+            current.next(); // PID dari mulai ulang sebelumnya
+        } else {
+            out.push(a);
+        }
+    }
+    out.push(RESTART_ARG.into());
+    out.push(pid.to_string());
+    out
+}
+
+/// Tunggu proses island lama selesai (paling lama 10 dtk).
+pub fn wait_for_exit(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    unsafe {
+        // Gagal dibuka = sudah selesai.
+        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(process, 10_000);
+            let _ = CloseHandle(process);
+        }
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    #[test]
+    fn restart_keeps_arguments_and_replaces_the_old_pid() {
+        let args = ["--no-notifications", RESTART_ARG, "12", "--debug"].map(String::from);
+        assert_eq!(
+            restart_args(args.into_iter(), 34),
+            ["--no-notifications", "--debug", RESTART_ARG, "34"]
+        );
+    }
+}

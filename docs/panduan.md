@@ -60,17 +60,28 @@ Tidak ingin diberi tahu? Matikan **Pengaturan → Umum → Pembaruan → Beri ta
 
 | Yang Anda lakukan | Yang terjadi |
 |---|---|
-| Putar lagu / video (Spotify, YouTube di browser, …) | Album art + bar visualizer; klik untuk kontrol lengkap |
+| Putar lagu / video (Spotify, YouTube di browser, …) | Sampul lagu terbang dari jendela app ke island, lalu album art + bar visualizer; klik untuk kontrol lengkap |
 | Klik pil | Buka / tutup island (atau buka app musik, bila memilih mode iPhone) |
 | Tahan pil sebentar | Buka island |
 | Geser pil ke kiri/kanan | Sembunyikan aktivitas itu sementara |
 | Scroll di atas island | Ubah volume (di atas timer: ±1 menit) |
+| `Shift` + scroll di atas island | Maju / mundur dalam lagu, 5 detik per langkah |
 | Klik tengah | Putar / jeda |
 | Klik kanan pil | Menu: stopwatch, timer, sembunyikan, shelf, banner, Pengaturan, Keluar |
 | Seret file ke island | Disimpan sementara di **shelf**; seret keluar lagi, buka, atau bagikan (Nearby Share) |
 | Klik "Versi baru X tersedia" | Buka halaman release di browser |
 | `Ctrl+Alt+S` / `Ctrl+Alt+T` | Stopwatch / timer (pintasan bisa diganti) |
 | `Ctrl+Alt+Q` | Keluar |
+
+**Dengan layar sentuh atau pena**, island bekerja seperti di iPhone:
+
+| Gerakan | Yang terjadi |
+|---|---|
+| Ketuk pil | Buka app musiknya (timer, stopwatch, dan lainnya: buka island) |
+| Tahan | Buka island; menutup sendiri 5 detik setelah sentuhan terakhir |
+| Geser ke samping | Sembunyikan aktivitas itu sementara |
+| Geser ke atas | Tutup island atau banner |
+| Tahan pil yang kosong | Menu: stopwatch, timer, Pengaturan, … |
 
 Island juga muncul sendiri sebentar saat volume, brightness, mikrofon, headset, charger,
 baterai, Wi-Fi, Bluetooth, mode pesawat, lampu malam, mode daya, atau Caps Lock berubah, saat
@@ -84,8 +95,11 @@ video layar penuh, island bersembunyi.
 Buka dengan klik ikon tray, menu klik kanan → **Pengaturan…**, atau menjalankan island lagi.
 Semua perubahan langsung berlaku. Hal yang sering diubah:
 
-- **Umum**: bahasa, mulai bersama Windows, pemberitahuan versi baru, perilaku klik, waktu
-  menutup otomatis.
+- **Umum**: bahasa, mulai bersama Windows, pemberitahuan versi baru, monitor tempat island tampil,
+  gaya, perilaku klik, waktu menutup otomatis. Bila monitor pilihan dicabut, island pindah ke monitor
+  utama dan kembali saat monitornya tersambung lagi.
+- **Umum → Gaya**: **pil mengambang** (seperti iPhone) atau **notch** yang menempel ke tepi atas layar.
+- **Media**: bar visualizer, sampul lagu yang terbang ke island, lama media yang dijeda tetap tampil.
 - **Notifikasi**: matikan banner, sembunyikan isi pesan (berguna saat berbagi layar), bisukan
   app tertentu.
 - **Hotkey**: ganti atau matikan pintasan.
@@ -116,8 +130,9 @@ kembali ke pengaturan bawaan.
 | Banner notifikasi tidak muncul | Notifikasi itu harus muncul juga sebagai pop-up Windows (bukan saat Jangan Ganggu / Focus). Cek Pengaturan → Notifikasi. |
 | Hotkey tidak bekerja | Mungkin dipakai app lain (island menampilkan pesan); ganti di Pengaturan → Hotkey. |
 | Island tidak terlihat | Cek tray: mungkin sedang **dijeda**, atau ada app layar penuh. |
+| Island macet atau tampil aneh | Klik kanan ikon tray → **Mulai ulang island**. Timer dan stopwatch tetap berjalan. |
 | Island berhenti sendiri | Saat dijalankan lagi island memberi tahu; laporannya ada di `%LOCALAPPDATA%\DynamicIsland\crashes`. Log umum: `%LOCALAPPDATA%\DynamicIsland\island.log`. |
-| Config rusak setelah diedit | Island menampilkan "Config tidak valid" dan tetap memakai pengaturan terakhir; perbaiki atau hapus filenya. |
+| Config rusak setelah diedit | Island menampilkan "Config tidak valid" dan tetap memakai pengaturan terakhir; perbaiki atau hapus filenya. Bila pengaturan lalu diubah lewat Settings atau menu, file lama disimpan sebagai `config.toml.bak`. |
 
 ## Menghapus
 

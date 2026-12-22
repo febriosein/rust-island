@@ -31,7 +31,7 @@ keputusan arsitektur di [docs/adr](docs/adr), API untuk app & skrip di [docs/api
 rilis di [docs/uji-rilis-1.0.md](docs/uji-rilis-1.0.md), dan analisis frame per frame Dynamic Island iPhone
 (ukuran, spring, koreografi) di [docs/analisis-dynamic-island.md](docs/analisis-dynamic-island.md).
 
-Status: **versi 0.9.0 (kandidat rilis), Fase 0–8 selesai** — engine island, Now Playing (Spotify, YouTube di browser, dan app
+Status: **versi 0.9.2 (kandidat rilis), Fase 0–8 selesai** — engine island, Now Playing (Spotify, YouTube di browser, dan app
 lain yang mendukung kontrol media Windows), HUD sistem, multi-aktivitas (timer, stopwatch,
 antrean, swipe), banner notifikasi & panggilan, indikator kamera/mikrofon, Focus, file shelf,
 serta aplikasi Settings, tray icon, autostart, bahasa Indonesia/Inggris, aksesibilitas, dan API
@@ -89,7 +89,7 @@ Workflow menjalankan `build-dist.ps1` di runner `windows-latest`, lalu mengungga
 portable, dan `SHA256SUMS.txt` ke release tag itu:
 
 - **Release belum ada**: dibuat dengan judul "Dynamic Island <versi>" dan catatan berisi tabel
-  unduhan serta checksum. Pesan tag beranotasi (`git tag -a v1.0.0 -F catatan.md`) menjadi
+  unduhan serta checksum. Pesan tag beranotasi (`git tag -a --cleanup=verbatim v1.0.0 -F catatan.md`) menjadi
   pembuka catatan. Tag berakhiran seperti `-rc.1` ditandai prerelease.
 - **Release sudah ada**: asetnya diganti (`--clobber`), dan baris checksum `<sha256>  <file>` di
   catatan rilis disamakan dengan aset baru. Bagian lain catatan tidak diubah.
@@ -145,12 +145,16 @@ membagikan paket ke orang lain, tanda tangani dengan sertifikat code signing res
 | Geser progress bar | Seek |
 | Klik tengah | Putar / jeda |
 | Scroll di atas island | Volume naik / turun (di atas timer: sisa waktu ±1 menit) |
+| `Shift` + scroll | Maju / mundur 5 detik per langkah dalam lagu |
 | Seret pil ke kiri/kanan | Sembunyikan aktivitas sementara (muncul lagi saat berubah, atau lewat menu) |
 | Seret file dari Explorer ke island | Masuk shelf; klik ubin = buka, seret ubin keluar = salin ke folder/app lain, tombol ⇪ = panel Bagikan (Nearby Share) |
 | Klik banner notifikasi | Buka app pengirim (kursor di atas banner menahannya) |
 | Klik kanan | Menu (buka app, putar/jeda, stopwatch, timer, sembunyikan/tampilkan aktivitas, kosongkan shelf, banner notifikasi on/off, Pengaturan, keluar) |
 | Ikon tray: klik / klik kanan | Settings / menu (Pengaturan, Jeda island, Buka file config, Mulai bersama Windows, Keluar) |
 | Kursor keluar dari island | Collapse otomatis setelah 1,6 detik |
+| Sentuh / pena: ketuk | Buka app musik; saat terbuka, tekan tombol atau tutup |
+| Sentuh / pena: tahan | Expand (pil kosong: menu); menutup sendiri 5 detik setelah sentuhan terakhir |
+| Sentuh / pena: geser | Ke samping = sembunyikan aktivitas, ke atas = tutup island / banner |
 | `Ctrl+Alt+S` | Mulai / hentikan stopwatch (tampil split bersama musik) |
 | `Ctrl+Alt+T` | Timer (durasi terakhir, awalnya 5 menit) / jeda / hentikan alarm |
 | `Ctrl+Alt+I` | Expand / collapse |
@@ -165,7 +169,7 @@ Buka lewat ikon tray, menu klik kanan → Pengaturan, atau jalankan `island.exe`
 perubahan langsung berlaku tanpa tombol Simpan.
 
 - **Umum**: bahasa (otomatis dari bahasa/region Windows, Indonesia, Inggris), mulai bersama
-  Windows, mode klik (buka/tutup island, atau seperti iPhone: klik = buka app musik, tahan =
+  Windows, monitor (utama, ikuti app aktif, atau satu monitor pilihan), mode klik (buka/tutup island, atau seperti iPhone: klik = buka app musik, tahan =
   buka island), sembunyikan saat layar penuh, waktu auto-collapse, scroll volume, swipe,
   pemberitahuan versi baru.
 - **Media**, **HUD sistem** (15 sakelar), **Notifikasi** (panggilan, sembunyikan isi pesan,
@@ -242,6 +246,7 @@ Settings).
 
 ```powershell
 cargo run --release -p island-app -- --demo          # skenario otomatis (media, split, semua HUD) + statistik
+cargo run --release -p island-app -- --demo --notch  # skenario yang sama dengan gaya notch
 cargo run --release -p island-app -- --fake-media    # media palsu terus diputar (uji performa)
 cargo run --release -p island-app -- --slowmo 0.2    # gerak lambat untuk menyetel animasi
 cargo run --release -p island-app -- --no-notifications  # jangan baca notifikasi Windows
@@ -281,6 +286,7 @@ Privasi:
 crates/island-anim       mesin spring analitik (Rust murni)
 crates/island-core       aktivitas, scheduler, bentuk, tampilan, scene, teks ID/EN, versi semver (Rust murni)
 crates/island-config     skema config.toml, template, simpan tanpa merusak komentar, hotkey (Rust murni)
+crates/island-display    daftar monitor & pilihan monitor (dipakai island & Settings)
 crates/island-ipc        protokol API: tipe, validasi, batas (Rust murni)
 crates/island-providers  GSMTC (media), album art (WIC), level audio (WASAPI + FFT), HUD sistem,
                          notifikasi, privasi (ConsentStore), Focus, thumbnail file
@@ -299,6 +305,13 @@ docs/adr/                keputusan arsitektur & hasil pengukuran
 
 ```powershell
 cargo test --workspace
+```
+
+Termasuk test render (dibandingkan dengan gambar acuan di `crates/island-app/tests/golden`) dan
+fuzzing. Bila tampilan memang sengaja diubah, perbarui acuannya lalu periksa gambarnya:
+
+```powershell
+$env:ISLAND_UPDATE_GOLDEN = 1; cargo test -p island-app render_tests; Remove-Item Env:ISLAND_UPDATE_GOLDEN
 ```
 
 ## Font & pihak ketiga

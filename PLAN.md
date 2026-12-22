@@ -1,7 +1,7 @@
 # Plan Proyek: Dynamic Island untuk Windows (Rust)
 
 > Status: **v1.1** · Dibuat: 19 Desember 2026 · Nama kerja: `dynamicrust`
-> · **Fase 0–8 selesai — versi 0.9.0 (kandidat rilis)** (lihat hasil di [Roadmap](#8-roadmap-per-fase) dan `docs/adr/`)
+> · **Fase 0–8 selesai — versi 0.9.2 (kandidat rilis)** (lihat hasil di [Roadmap](#8-roadmap-per-fase) dan `docs/adr/`)
 >
 > Tujuan: membuat "island" bergaya Dynamic Island iPhone untuk Windows 11, ditulis 100% dengan Rust,
 > dengan fitur selengkap mungkin dan animasi yang sama halusnya dengan iPhone.
@@ -107,9 +107,9 @@ Legenda status: ✅ bisa penuh · ⚠️ terbatas / butuh syarat · 🔬 perlu r
 | 12 | Focus mode | Sesi Focus Windows 11 | `Windows.UI.Shell.FocusSessionManager` | 5 | ✅ tanpa identity; banner dibisukan selama Focus |
 | 13 | AirDrop | **File shelf**: drag file ke island, simpan sementara, drag keluar; tombol Nearby Share | OLE `IDropTarget`/`DoDragDrop`, `IDataTransferManagerInterop` | 5 | ✅ analog |
 | 14 | Screen recording (titik merah) | Deteksi perekaman layar | ConsentStore `graphicsCapture*` | 5 | ⚠️ hanya Windows.Graphics.Capture, bukan DXGI duplication |
-| 15 | Personal Hotspot / koneksi | Wi-Fi tersambung/terputus (+SSID), Ethernet, hotspot | `NetworkInformation`, `WlanConnectionProfileDetails` | 3 | ✅ (SSID butuh izin lokasi di Win11 24H2+) |
+| 15 | Personal Hotspot / koneksi | Wi-Fi tersambung/terputus (+SSID), Ethernet, hotspot seluler + jumlah perangkat | `NetworkInformation`, `WlanConnectionProfileDetails`, `NetworkOperatorTetheringManager` | 3 | ✅ (SSID butuh izin lokasi di Win11 24H2+) |
 | 16 | Multi-aktivitas: pil + lingkaran terpisah (gooey) | Sama persis | Internal (SDF smooth-min) | 4 | ✅ |
-| 17 | Tap / long-press / swipe | Hover, klik, klik kanan, scroll, touch & pen | `WM_POINTER*` | 1 | ✅ |
+| 17 | Tap / long-press / swipe | Hover, klik, klik kanan, scroll, touch & pen | `WM_POINTER*` | 1 | ✅ sentuh & pena menyusul setelah 0.9.1 ([ADR 0019](docs/adr/0019-monitor-sentuh-seek.md)) |
 | 18 | Maps, Apple Pay, skor olahraga, ojek online | Tidak ada API di Windows → lewat plugin IPC | Named pipe | 7 | ➖ |
 | 19 | *(bonus desktop)* Caps Lock / Num Lock | Indikator saat ditekan | Raw Input (pasif, tanpa hook, tanpa merekam ketikan) | 3 | ✅ |
 | 20 | *(bonus desktop)* Jadwal meeting berikutnya | Lewat plugin IPC (Outlook/Google Calendar) | Named pipe | 7 | ➖ |
@@ -162,9 +162,12 @@ flowchart LR
   - `WS_EX_NOACTIVATE` — klik island **tidak mencuri fokus** dari app yang sedang dipakai
   - `WS_EX_NOREDIRECTIONBITMAP` — konten 100% dari DirectComposition
 - DPI: `PER_MONITOR_AWARE_V2` via manifest; tangani `WM_DPICHANGED`.
-- Multi-monitor: tampil di monitor utama (default), monitor kursor, atau monitor app aktif (opsi).
+- Multi-monitor: tampil di monitor utama (default), ikut monitor app aktif, atau satu monitor pilihan
+  ([ADR 0019](docs/adr/0019-monitor-sentuh-seek.md)). "Ikut kursor" tidak dibuat: butuh memantau
+  gerakan mouse terus-menerus, padahal island harus tidur total saat diam.
 - Deteksi fullscreen: `SHQueryUserNotificationState` + bandingkan rect jendela foreground dengan rect
-  monitor; event-driven via `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`.
+  monitor; event-driven via `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`. Bila app aktif ada di monitor
+  lain, yang diperiksa adalah jendela teratas di monitor island.
 - Tegaskan ulang `HWND_TOPMOST` saat foreground berubah (agar tidak tertutup window topmost lain).
 - **Click-through (diputuskan di Fase 0, [ADR 0002](docs/adr/0002-click-through.md)):** jendela visual
   `WS_EX_LAYERED | WS_EX_TRANSPARENT` (tembus klik total) + jendela "hit" tak terlihat yang
@@ -192,9 +195,9 @@ Per frame (hanya saat ada animasi atau konten berubah):
    efek `GaussianBlur` saat transisi.
 4. `Present(1, 0)`.
 
-Teks: DirectWrite dengan font **Segoe UI Variable**, anti-aliasing **grayscale** (ClearType tidak cocok
-untuk permukaan transparan). Ikon: font **Segoe Fluent Icons** (bawaan Windows 11) + ikon animasi yang
-digambar dengan kode (play↔pause morph, petir charging, gembok lock/unlock).
+Teks: DirectWrite dengan font **Inter** variabel yang di-embed (cadangan: Segoe UI Variable),
+anti-aliasing **grayscale** (ClearType tidak cocok untuk permukaan transparan). Ikon digambar dengan
+kode, termasuk animasinya (play↔pause morph, petir charging, gembok lock/unlock).
 
 Sketsa shader bentuk (HLSL):
 
@@ -391,7 +394,7 @@ pub trait Provider: Send + 'static {
 ### 4.9 Konfigurasi, tray, startup
 
 - Konfigurasi TOML di `%APPDATA%\DynamicIsland\config.toml`, hot-reload (crate `notify`).
-- Tray icon (`Shell_NotifyIconW`): Settings, Jeda, Restart, Keluar.
+- Tray icon (`Shell_NotifyIconW`): Settings, Jeda, Mulai ulang, Keluar.
 - Single instance via named mutex; autostart via MSIX StartupTask (atau `HKCU\...\Run` untuk versi portable).
 - Hotkey global (`RegisterHotKey`), mis. `Win+Alt+I` untuk expand/collapse.
 - Log `tracing` ke `%LOCALAPPDATA%\DynamicIsland\logs` (rolling), panic hook menulis crash log.
@@ -416,7 +419,7 @@ membandingkan rekaman slow-motion 240 fps iPhone asli dengan rekaman layar islan
 | Minimal (lingkaran saat split) | 34 × 34, jarak 8 dari pil | lingkaran |
 | Alert / HUD | 300 × 40 | kapsul |
 | Expanded | 400 × 96–200 | 32–44, sudut kontinu |
-| Posisi | tengah atas, offset 6 DIP | opsi "notch mode": menempel ke tepi atas |
+| Posisi | tengah atas, offset 10 DIP | opsi `style = "notch"`: menempel ke tepi atas ([ADR 0020](docs/adr/0020-notch-menyerap-test-render.md)) |
 
 Parameter spring awal (`response` detik, `damping_fraction`):
 
@@ -472,12 +475,12 @@ warna dominan album art (media).
 |---|---|
 | Hover | Island sedikit membesar (lift) |
 | Klik kiri | Expand / collapse |
-| Klik dua kali | Buka app sumber (mis. Spotify) |
+| Klik album art (saat terbuka) | Buka app sumber (mis. Spotify) |
 | Klik kanan | Menu konteks aktivitas (sembunyikan, settings) |
 | Klik tengah | Play/pause |
 | Scroll | Ubah volume; `Shift`+scroll = seek |
 | Drag file ke island | Masuk file shelf |
-| Touch: tap / long-press / swipe | Buka app / expand / sembunyikan aktivitas sementara (seperti iPhone) |
+| Touch & pena: tap / long-press / swipe | Buka app / expand / sembunyikan aktivitas sementara (seperti iPhone); swipe ke atas = tutup |
 | Mouse keluar ±1,5 detik | Auto-collapse |
 
 Mode "persis iPhone" tersedia: klik = buka app, tahan = expand.
@@ -609,7 +612,7 @@ visualizer < 1% CPU.
 | Marquee judul, kontrol prev/play/next, seek, buka app sumber | ✅ | |
 | Performa | ✅ | 0–2 frame terlewat dari ±2680 @144 Hz; CPU diam 0%; musik + visualizer **±0,8%** satu core setelah optimasi bar DirectComposition ([ADR 0008](docs/adr/0008-bar-dcomp.md)); angka 0,31% di versi awal salah ukur ([ADR 0006](docs/adr/0006-pipeline-konten.md)) |
 | `tools/anim-lab` (GUI) | ➖ diganti | Opsi `--slowmo <faktor>` + overlay FPS (`Ctrl+Alt+F`) |
-| Gesture swipe sentuh, scroll, pilihan monitor | ⏳ | Sentuh bekerja sebagai klik; scroll = volume di Fase 3 |
+| Gesture sentuh, `Shift`+scroll, pilihan monitor | ✅ | Dikerjakan setelah 0.9.1 ([ADR 0019](docs/adr/0019-monitor-sentuh-seek.md)) |
 | Uji dengan Spotify/YouTube sungguhan di island | ⏳ | Butuh musik diputar oleh pengguna |
 | RAM | ⚠️ | ±70–77 MB (target 60 MB) — dioptimalkan di Fase 8 |
 
@@ -741,8 +744,19 @@ memori), penanganan crash, paket MSIX + signing, dokumentasi pengguna, rilis v1.
 | Soak test (`tools/soak.ps1`) | ✅ 12 menit: GDI/USER/handle stabil, private 76–81 MB naik-turun (belum bisa disimpulkan); 24 jam dijalankan pengguna |
 | Paket MSIX: manifest, build & sign script, StartupTask, alias `islandctl` | ✅ paket dibuat; install oleh pengguna |
 | Panduan pengguna (`docs/panduan.md`) | ✅ |
-| Fidelitas animasi vs rekaman iPhone | ⏸ butuh rekaman iPhone sebagai acuan |
-| Rilis v1.0 | ⏸ versi 0.9.0; 1.0 setelah uji nyata pengguna ([checklist](docs/uji-rilis-1.0.md)) |
+| Fidelitas animasi vs rekaman iPhone | ✅ kurva & ukuran dicocokkan dengan rekaman ([ADR 0014](docs/adr/0014-meniru-dynamic-island.md), [analisis](docs/analisis-dynamic-island.md)) |
+| Rilis v1.0 | ⏸ versi 0.9.2 sudah dirilis; 1.0 setelah uji nyata pengguna ([checklist](docs/uji-rilis-1.0.md)) |
+
+**Setelah Fase 8:** gerak lebih halus + HUD pengaturan cepat ([ADR 0015](docs/adr/0015-gerak-halus-pengaturan-cepat.md)),
+installer & ZIP portable ([0016](docs/adr/0016-installer-portable.md)), pemberitahuan versi baru
+([0017](docs/adr/0017-pemberitahuan-versi-baru.md)), persiapan Microsoft Store
+([0018](docs/adr/0018-microsoft-store.md)), pilihan monitor, gestur sentuh & pena, dan
+`Shift`+scroll ([0019](docs/adr/0019-monitor-sentuh-seek.md)), serta mode notch, animasi
+"menyerap", mulai ulang dari tray, test render, dan fuzzing
+([0020](docs/adr/0020-notch-menyerap-test-render.md)).
+
+**Semua pekerjaan kode di rencana ini sudah dibuat.** Menunggu pengguna: checklist uji nyata, nilai
+identitas dari Partner Center, lisensi repo.
 
 ---
 
@@ -769,9 +783,12 @@ opsional Tracy (`tracing-tracy`).
 - **Unit test (Rust murni):**
   - Spring: konvergen; retarget kontinu (posisi & kecepatan tidak lompat); hasil sama di 60 vs 144 Hz.
   - State machine: tabel transisi lengkap; scheduler prioritas & antrean.
-  - Layout engine; parsing protokol IPC (+ fuzzing dengan `cargo-fuzz`).
+  - Layout engine; parsing protokol IPC.
+- **Fuzzing:** kejadian acak ke `App`, config rusak, dan pesan API rusak, di `cargo test` dengan benih
+  tetap (bukan `cargo-fuzz`, lihat [ADR 0020](docs/adr/0020-notch-menyerap-test-render.md)).
 - **Snapshot render:** render scene ke tekstur offscreen dengan device **WARP** → PNG → bandingkan
-  dengan golden image (toleransi kecil). Jalan di CI.
+  dengan golden image (toleransi kecil). Jalan di CI. ✅ `render_tests`, acuan di
+  `crates/island-app/tests/golden`.
 - **Provider:** trait di-mock untuk test logika; API asli diuji manual.
 - **Checklist QA manual:** multi-monitor, DPI 100/125/150/200%, refresh campuran, game fullscreen,
   sleep/resume, restart explorer, GPU reset, sesi RDP, wallpaper terang/gelap.
@@ -790,7 +807,7 @@ opsional Tracy (`tracing-tracy`).
 | Window topmost lain / game fullscreen eksklusif | Island tertutup | Re-assert topmost, auto-hide saat fullscreen |
 | Baterai Bluetooth tidak seragam | Info baterai kadang tidak ada | Best-effort, sembunyikan jika tidak tersedia |
 | API privasi (ConsentStore) tidak resmi | Bisa berubah di update Windows | Isolasi di satu modul, fallback diam |
-| Merek dagang Apple | Masalah hukum jika didistribusikan | Jangan pakai nama "Dynamic Island", logo, SF Pro, atau SF Symbols di produk rilis; pakai Segoe UI Variable & Segoe Fluent Icons |
+| Merek dagang Apple | Masalah hukum jika didistribusikan | Jangan pakai nama "Dynamic Island", logo, SF Pro, atau SF Symbols di produk rilis; pakai Inter dan ikon buatan sendiri |
 | Anti-cheat / antivirus | Dianggap mencurigakan | Tanpa DLL injection, tanpa hook ke proses lain; hanya API publik; binary ditandatangani |
 
 ---
@@ -831,6 +848,6 @@ Plan ini memakai default yang direkomendasikan; ubah jika berbeda:
 | 1 | Target OS | Windows 11 saja | + Windows 10 (fallback font & clock, kerja tambahan) |
 | 2 | Pemetaan klik | Klik = expand (lebih natural di desktop) | Persis iPhone: klik = buka app, tahan = expand |
 | 3 | Distribusi | MSIX (notifikasi real-time, autostart, uninstall bersih) | Portable `.exe` (notifikasi via polling) |
-| 4 | Gaya posisi | Pil mengambang di atas | Notch mode menempel tepi atas |
+| 4 | Gaya posisi | Pil mengambang di atas (bawaan) | Notch menempel tepi atas (pilihan di Settings) |
 | 5 | Sembunyikan flyout volume Windows | Tidak (eksperimental, default mati) | Ya |
-| 6 | Nama produk | Ditentukan nanti (hindari "Dynamic Island") | — |
+| 6 | Nama produk | **Island untuk Windows** ([ADR 0018](docs/adr/0018-microsoft-store.md)) | — |

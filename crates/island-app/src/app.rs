@@ -5,7 +5,7 @@ use island_anim::Spring;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
-use island_config::{ClickAction, Config, HotkeySpec};
+use island_config::{ClickAction, Config, HotkeySpec, IslandStyle};
 use island_core::i18n;
 use island_core::view::{self, ExternalView, ShelfFileView, StopwatchView, TimerView, UNLOCK_STAGE};
 use island_core::{
@@ -20,7 +20,7 @@ use island_providers::privacy::PrivacyState;
 use island_providers::quick::{EffectiveMode, QuickEvent};
 use island_providers::system::SystemEvent;
 
-use crate::window::{Button, HitShape, Hotkey, MenuItem, PowerStatus};
+use crate::window::{Button, HitShape, Hotkey, MenuItem, PowerStatus, TouchPhase};
 
 /// Volume per notch roda mouse (sama dengan langkah tombol volume Windows).
 const VOLUME_STEP: f32 = 0.02;
@@ -72,6 +72,10 @@ fn power_mode(m: EffectiveMode) -> Option<PowerMode> {
 /// (iPhone: ±0,27 dtk). Sedikit lebih singkat: pil mulai melebar sebelum benar-benar berhenti,
 /// sehingga belokannya mengalir.
 const SWAP_HOLD: f64 = 0.2;
+/// Animasi "menyerap" (ADR 0020), dihitung sejak sampul tiba di island: pil membengkak selama
+/// `ABSORB_SWELL`, lalu mulai melebar ke compact pada `ABSORB_OPEN`.
+const ABSORB_SWELL: f64 = 0.13;
+const ABSORB_OPEN: f64 = 0.17;
 /// Jeda isi baru. iPhone menunggu bentuk ±80% (±0,25 dtk); di sini isi menempel ke tepi bentuk
 /// (lihat `scene::Area`), jadi bisa mulai memudar masuk lebih awal tanpa terlihat "melompat".
 const CONTENT_LAG: f64 = 0.14;
@@ -91,6 +95,7 @@ pub const MENU_SETTINGS: u32 = 20;
 pub const MENU_PAUSE: u32 = 21;
 pub const MENU_OPEN_CONFIG: u32 = 22;
 pub const MENU_AUTOSTART: u32 = 23;
+pub const MENU_RESTART: u32 = 24;
 /// Pilihan timer dari config: id MENU_TIMER_PRESET + indeks.
 pub const MENU_TIMER_PRESET: u32 = 100;
 /// Timer berdering: ulangi suara tiap 2,5 dtk, berhenti sendiri setelah 60 dtk.
@@ -102,6 +107,12 @@ const HIDE_FOR: f64 = 600.0;
 /// Jarak seret (DIP) sebelum dianggap swipe, dan jarak minimal untuk menyembunyikan.
 const DRAG_START: f32 = 6.0;
 const SWIPE_HIDE: f32 = 40.0;
+/// Jari lebih goyang daripada mouse: jarak sebelum ketukan dianggap geseran.
+const TOUCH_SLOP: f32 = 10.0;
+/// Geser ke atas sejauh ini menutup island / banner.
+const TOUCH_CLOSE: f32 = 18.0;
+/// Setelah jari diangkat tidak ada "kursor keluar": island terbuka menunggu minimal selama ini.
+const TOUCH_COLLAPSE: f64 = 5.0;
 /// Banner notifikasi yang menunggu giliran (lebih dari ini dibuang yang tertua).
 const NOTIFICATION_QUEUE: usize = 4;
 /// Selama kursor di atas banner, banner tidak hilang.
@@ -111,6 +122,11 @@ const SHELF_PEEK: f64 = 2.5;
 pub const SHELF_MAX: usize = 24;
 /// Roda mouse di atas timer: menit per notch.
 const TIMER_WHEEL_STEP: f64 = 60.0;
+/// Shift+scroll: detik per notch; perintah ke pemutar dikirim setelah roda diam sejenak.
+const SEEK_STEP: f64 = 5.0;
+const SEEK_SETTLE: f64 = 0.15;
+/// Setelah seek dikirim, posisi lama dari pemutar yang masih di perjalanan diabaikan selama ini.
+const SEEK_GUARD: f64 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
@@ -144,8 +160,12 @@ pub enum Effect {
     /// Config diubah dari menu → simpan ke config.toml.
     SaveConfig(Box<Config>),
     Capture(bool),
-    ContextMenu,
+    ContextMenu {
+        touch: bool,
+    },
     Sound(Sound),
+    /// Tutup lalu jalankan island lagi (menu tray).
+    Restart,
     Quit,
 }
 
@@ -158,6 +178,10 @@ struct Press {
     start_x: f32,
     start_y: f32,
     dragging: bool,
+    /// Dari jari/pena, bukan mouse.
+    touch: bool,
+    /// Jari sudah bergeser melewati `TOUCH_SLOP`: bukan ketukan lagi.
+    moved: bool,
 }
 
 pub struct App {
@@ -174,6 +198,10 @@ pub struct App {
     replace_content: bool,
     /// Ganti isi lewat ukuran diam: (waktu melebar, target akhir).
     swap: Option<(f64, ShapeTarget)>,
+    /// Spring untuk melebar setelah `swap`.
+    swap_spring: Spring,
+    /// Sampul lagu sedang terbang ke island dan tiba pada waktu ini.
+    absorb: Option<f64>,
     /// Identitas tampilan (presentasi + jenis alert), untuk mendeteksi ganti isi.
     identity: u64,
     dirty: bool,
@@ -181,6 +209,9 @@ pub struct App {
     media_since: f64,
     media_idle_since: Option<f64>,
     media_gone_since: Option<f64>,
+    /// Shift+scroll yang belum dikirim ke pemutar: (posisi tujuan, waktu kirim).
+    seek: Option<(f64, f64)>,
+    seek_guard: f64,
     stopwatch: Option<(Stopwatch, f64)>,
     stopwatch_second: i64,
     timer: Option<(Countdown, f64)>,
@@ -281,12 +312,16 @@ impl App {
             appear_delay: Some(APPEAR_DELAY),
             replace_content: false,
             swap: None,
+            swap_spring: Spring::RESIZE,
+            absorb: None,
             identity: 0,
             dirty: true,
             media: None,
             media_since: 0.0,
             media_idle_since: None,
             media_gone_since: None,
+            seek: None,
+            seek_guard: f64::NEG_INFINITY,
             stopwatch: None,
             stopwatch_second: -1,
             timer: None,
@@ -622,8 +657,18 @@ impl App {
             let target = ShapeTarget::for_presentation(p).with_indicator(indicator);
             let old = self.presentation;
             let swap = changed && Self::is_swap(old, p) && !self.motion.reduced;
+            // Sampul lagu sedang terbang: tetap diam sampai tiba, lalu membengkak dan melebar.
+            let absorb = self.absorb.take().filter(|_| {
+                changed && old == Presentation::Idle && p == Presentation::Compact(ActivityKind::Media)
+            });
+            self.absorb = absorb;
+            self.swap_spring = Spring::RESIZE;
             self.indicator = indicator;
-            if swap {
+            if let Some(arrival) = absorb {
+                self.swap = Some((arrival + ABSORB_OPEN, target));
+                self.swap_spring = Spring::ABSORB;
+                self.morph = self.motion.spring(Spring::ABSORB);
+            } else if swap {
                 let idle = ShapeTarget::for_presentation(Presentation::Idle).with_indicator(indicator);
                 self.morph = self
                     .shape
@@ -633,15 +678,24 @@ impl App {
                 self.swap = None;
                 self.morph = self.shape.retarget(target, now, &self.motion);
             }
+            if absorb.is_none() {
+                self.shape.set_swell(false, now, &self.motion);
+            }
             self.hit_transition = Some(before.union(&target.bounds()));
             if self.log_changes && changed {
                 println!(
                     "[{now:7.3}] {old:?} -> {p:?}{}",
-                    if swap { " (lewat diam)" } else { "" }
+                    match (absorb, swap) {
+                        (Some(_), _) => " (menyerap sampul)",
+                        (None, true) => " (lewat diam)",
+                        _ => "",
+                    }
                 );
             }
             if changed {
-                let delay = if swap {
+                let delay = if let Some(arrival) = absorb {
+                    arrival + ABSORB_OPEN - now + CONTENT_LAG
+                } else if swap {
                     SWAP_HOLD + CONTENT_LAG
                 } else {
                     Self::content_delay(old, p)
@@ -666,16 +720,65 @@ impl App {
             self.swap = None;
             self.morph = self
                 .shape
-                .retarget_with(target, Spring::RESIZE, now, &self.motion);
+                .retarget_with(target, self.swap_spring, now, &self.motion);
             self.dirty = true;
         }
+    }
+
+    /// Musik mulai diputar saat island diam: snapshot yang sampulnya pantas diterbangkan ke island.
+    /// Dipanggil sebelum [`Self::on_media`]; bila penerbangannya jadi, lanjutkan dengan
+    /// [`Self::begin_absorb`].
+    pub fn absorb_source<'a>(
+        &self,
+        next: Option<&'a MediaSnapshot>,
+        now: f64,
+    ) -> Option<(&'a MediaSnapshot, &'a Artwork)> {
+        let m = next.filter(|m| m.is_playing())?;
+        let calm = self.presentation == Presentation::Idle
+            && self.alert.is_none()
+            && self.swap.is_none()
+            && !self.fullscreen
+            && !self.paused
+            && !self.media_visible(now)
+            && !self.is_hidden(ActivityKind::Media);
+        (calm && self.config.media.enabled && self.config.media.absorb && !self.motion.reduced)
+            .then_some((m, m.artwork.as_ref()?))
+    }
+
+    /// Sampul sudah berangkat dan tiba di island pada `arrival`.
+    pub fn begin_absorb(&mut self, arrival: f64) {
+        self.absorb = Some(arrival);
+    }
+
+    /// Sampul tiba: pil membengkak sebentar, lalu kembali.
+    fn tick_absorb(&mut self, now: f64) {
+        let Some(arrival) = self.absorb else { return };
+        if now >= arrival + ABSORB_SWELL {
+            self.absorb = None;
+            self.shape.set_swell(false, now, &self.motion);
+        } else if now >= arrival {
+            self.shape.set_swell(true, now, &self.motion);
+        } else {
+            return;
+        }
+        self.dirty = true;
     }
 
     pub fn on_media(&mut self, snapshot: Option<MediaSnapshot>, now: f64) {
         let was_visible = self.media_visible(now);
         match snapshot {
-            Some(s) => {
+            Some(mut s) => {
                 self.media_gone_since = None;
+                // Baru di-seek: pemutar mungkin masih melaporkan posisi sebelum seek.
+                if let Some(m) = &self.media
+                    && (self.seek.is_some() || now < self.seek_guard)
+                    && (&m.app_id, &m.title, &m.artist) == (&s.app_id, &s.title, &s.artist)
+                {
+                    s.position = m.position;
+                    s.position_unix = m.position_unix;
+                } else {
+                    self.seek = None; // ganti lagu: seek yang tertunda tidak berlaku lagi
+                }
                 if s.is_playing() {
                     self.media_idle_since = None;
                 } else if self.media_idle_since.is_none()
@@ -1110,6 +1213,8 @@ impl App {
                 self.alert = None;
             }
         }
+        self.shape
+            .set_notch(self.config.island.style == IslandStyle::Notch);
         self.set_fullscreen(self.fullscreen_raw, now);
         self.recompute(now);
         // Bahasa / tampilan bisa berubah: bangun ulang semua konten.
@@ -1122,6 +1227,7 @@ impl App {
         match kind {
             AlertKind::Volume { .. } => h.volume,
             AlertKind::Brightness { .. } => h.brightness,
+            AlertKind::Seek { .. } => true,
             AlertKind::Mic { .. } => h.microphone,
             AlertKind::OutputDevice { .. } => h.audio_device,
             AlertKind::Power { .. } => h.power,
@@ -1146,7 +1252,8 @@ impl App {
 
     /// Klik pada pil (bukan tombol). Mode "open_app" (seperti iPhone): klik membuka app media,
     /// tahan untuk expand; aktivitas lain tetap expand.
-    fn click_pill(&mut self, in_bubble: bool, now: f64, effects: &mut Vec<Effect>) {
+    /// Sentuhan selalu seperti iPhone: ketuk membuka app, tahan membuka island.
+    fn click_pill(&mut self, in_bubble: bool, touch: bool, now: f64, effects: &mut Vec<Effect>) {
         // Pemberitahuan versi baru: klik di mana saja pada pil membuka halaman release.
         if let Some(Alert {
             kind: AlertKind::Update { url, .. },
@@ -1162,7 +1269,7 @@ impl App {
             self.presentation,
             Presentation::Expanded(_) | Presentation::Alert(_)
         );
-        if self.config.island.click == ClickAction::OpenApp
+        if (touch || self.config.island.click == ClickAction::OpenApp)
             && collapsed
             && self.expand_target(in_bubble) == Some(ActivityKind::Media)
             && let Some(m) = &self.media
@@ -1452,6 +1559,32 @@ impl App {
         vec![Effect::Volume(delta as f32 / 120.0 * VOLUME_STEP)]
     }
 
+    /// Shift+scroll di atas island → maju/mundur dalam lagu, di mana pun lagunya tampil.
+    pub fn on_shift_wheel(&mut self, delta: i32, now: f64, unix_now: f64) -> Vec<Effect> {
+        if matches!(self.presentation, Presentation::Hidden) || delta == 0 {
+            return Vec::new();
+        }
+        let Some(m) = self.media.as_mut().filter(|m| m.can_seek && m.duration > 0.0) else {
+            return Vec::new();
+        };
+        let step = delta as f64 / 120.0 * SEEK_STEP;
+        let target = (m.position_at(unix_now) + step).clamp(0.0, m.duration);
+        m.position = target;
+        m.position_unix = unix_now;
+        let duration = m.duration;
+        self.seek = Some((target, now + SEEK_SETTLE));
+        self.dirty = true;
+        self.show_alert(
+            AlertKind::Seek {
+                position: target,
+                duration,
+                forward: delta > 0,
+            },
+            now,
+        );
+        Vec::new()
+    }
+
     fn toggle_expand(&mut self, in_bubble: bool, now: f64) {
         if matches!(self.presentation, Presentation::Alert(_)) {
             // Klik pada alert = tutup alert.
@@ -1500,6 +1633,7 @@ impl App {
         }
         // Ubin file shelf diseret → drag-and-drop file keluar island.
         if let Some(p) = &self.press
+            && !p.touch // seret file butuh tombol mouse; dengan jari cukup ketuk untuk membuka
             && let Some(Action::ShelfFile(i)) = p.action
             && (x - p.start_x).hypot(y - p.start_y) > DRAG_START
         {
@@ -1522,8 +1656,9 @@ impl App {
             && self.scrub.is_none()
             && swipeable
         {
-            let dx = x - p.start_x;
-            if !p.dragging && dx.abs() > DRAG_START {
+            let (dx, dy) = (x - p.start_x, y - p.start_y);
+            let start = if p.touch { TOUCH_SLOP } else { DRAG_START };
+            if !p.dragging && dx.abs() > start && (!p.touch || dx.abs() > dy.abs()) {
                 p.dragging = true;
                 p.long_fired = true;
                 self.shape.set_pressed(false, now, &self.motion);
@@ -1534,6 +1669,17 @@ impl App {
                 self.dirty = true;
                 return effects;
             }
+        }
+        if let Some(p) = &mut self.press
+            && p.touch
+            && !p.moved
+            && self.scrub.is_none()
+            && (x - p.start_x).hypot(y - p.start_y) > TOUCH_SLOP
+        {
+            p.moved = true;
+            p.long_fired = true;
+            self.shape.set_pressed(false, now, &self.motion);
+            self.dirty = true;
         }
         if !self.hovering {
             self.hovering = true;
@@ -1552,7 +1698,84 @@ impl App {
         effects
     }
 
+    /// Jari atau pena pada island: ketuk, tahan, geser ke samping (sembunyikan aktivitas), geser ke
+    /// atas (tutup). `x`/`y` dalam DIP kanvas.
+    pub fn on_touch(&mut self, phase: TouchPhase, x: f32, y: f32, now: f64, unix_now: f64) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match phase {
+            TouchPhase::Down => {
+                self.collapse_at = None;
+                // Banner tidak hilang selagi disentuh; tanpa pembesaran hover milik mouse.
+                self.hovering = true;
+                effects = self.on_down(Button::Left, x, y, now);
+                if let Some(p) = &mut self.press {
+                    p.touch = true;
+                }
+            }
+            TouchPhase::Move if self.press.is_some() => effects = self.on_move(x, y, now),
+            TouchPhase::Move => {}
+            TouchPhase::Up => {
+                let press = self.press.as_ref();
+                let up = press.is_some_and(|p| {
+                    let (dx, dy) = (x - p.start_x, y - p.start_y);
+                    p.moved && !p.dragging && dy <= -TOUCH_CLOSE && dy.abs() > dx.abs()
+                });
+                // Pil diam tidak punya isi untuk dibuka: tahan = menu (timer, stopwatch, Settings).
+                let menu = self.presentation == Presentation::Idle
+                    && press.is_some_and(|p| !p.moved && now - p.at >= LONG_PRESS);
+                effects = self.on_up(Button::Left, x, y, now, unix_now);
+                if menu {
+                    effects.push(Effect::ContextMenu { touch: true });
+                }
+                if up && !self.ringing_open() {
+                    match self.presentation {
+                        Presentation::Expanded(_) => self.set_expanded(None, now),
+                        Presentation::Alert(_) => self.dismiss_alert(now),
+                        _ => {}
+                    }
+                }
+                self.end_touch(now);
+            }
+            TouchPhase::Cancel => {
+                self.press = None;
+                self.scrub = None;
+                self.shape.set_pressed(false, now, &self.motion);
+                self.shape.release_drag(now, &self.motion);
+                self.end_touch(now);
+            }
+        }
+        // Jari sudah "ditangkap" Windows sejak menyentuh; SetCapture hanya untuk mouse.
+        effects.retain(|e| !matches!(e, Effect::Capture(_)));
+        effects
+    }
+
+    fn end_touch(&mut self, now: f64) {
+        self.hovering = false;
+        self.hovered = None;
+        self.shape.set_hover(false, now, &self.motion);
+        self.collapse_after(self.config.island.auto_collapse.max(TOUCH_COLLAPSE), now);
+        self.dirty = true;
+    }
+
+    /// Alarm timer yang berdering tetap terbuka sampai dihentikan.
+    fn ringing_open(&self) -> bool {
+        self.ringing_since.is_some() && self.presentation == Presentation::Expanded(ActivityKind::Timer)
+    }
+
+    fn collapse_after(&mut self, delay: f64, now: f64) {
+        if matches!(self.presentation, Presentation::Expanded(_))
+            && self.scrub.is_none()
+            && !self.ringing_open()
+        {
+            self.collapse_at = Some(now + delay);
+        }
+    }
+
     pub fn on_leave(&mut self, now: f64) {
+        // Kursor mouse pergi selagi jari menyentuh island: biarkan sentuhannya selesai dulu.
+        if self.press.as_ref().is_some_and(|p| p.touch) {
+            return;
+        }
         if self.press.as_ref().is_some_and(|p| p.dragging) {
             self.shape.release_drag(now, &self.motion);
         }
@@ -1563,12 +1786,7 @@ impl App {
             self.press = None;
             self.shape.set_pressed(false, now, &self.motion);
         }
-        // Alarm timer yang berdering tetap terbuka sampai dihentikan.
-        let ringing_open =
-            self.ringing_since.is_some() && self.presentation == Presentation::Expanded(ActivityKind::Timer);
-        if matches!(self.presentation, Presentation::Expanded(_)) && self.scrub.is_none() && !ringing_open {
-            self.collapse_at = Some(now + self.config.island.auto_collapse);
-        }
+        self.collapse_after(self.config.island.auto_collapse, now);
         self.dirty = true;
     }
 
@@ -1593,6 +1811,8 @@ impl App {
             start_x: x,
             start_y: y,
             dragging: false,
+            touch: false,
+            moved: false,
         });
         if hit.map(|h| h.1) == Some(Action::MediaSeek) {
             self.scrub = self.progress_value(x, now);
@@ -1605,7 +1825,7 @@ impl App {
     pub fn on_up(&mut self, button: Button, x: f32, y: f32, now: f64, unix_now: f64) -> Vec<Effect> {
         let mut effects = Vec::new();
         match button {
-            Button::Right => effects.push(Effect::ContextMenu),
+            Button::Right => effects.push(Effect::ContextMenu { touch: false }),
             Button::Middle => self.media_toggle(now, unix_now, &mut effects),
             Button::Left => {
                 self.shape.set_pressed(false, now, &self.motion);
@@ -1637,7 +1857,7 @@ impl App {
                             self.perform(action, now, unix_now, &mut effects)
                         }
                         Some(_) => {}
-                        None => self.click_pill(press.in_bubble, now, &mut effects),
+                        None => self.click_pill(press.in_bubble, press.touch, now, &mut effects),
                     }
                 }
             }
@@ -1835,6 +2055,7 @@ impl App {
             MenuItem::new(MENU_OPEN_CONFIG, s.open_config),
             MenuItem::new(MENU_AUTOSTART, s.start_with_windows).checked(self.config.general.autostart),
             MenuItem::separator(),
+            MenuItem::new(MENU_RESTART, s.restart_island),
             MenuItem::new(MENU_QUIT, s.quit),
         ]
     }
@@ -1883,6 +2104,7 @@ impl App {
                     self.start_timer(*minutes as f64 * 60.0, now);
                 }
             }
+            MENU_RESTART => effects.push(Effect::Restart),
             MENU_QUIT => effects.push(Effect::Quit),
             _ => {}
         }
@@ -1897,8 +2119,16 @@ impl App {
     pub fn tick(&mut self, now: f64) -> Vec<Effect> {
         let mut effects = Vec::new();
         self.tick_timer(now, &mut effects);
+        self.tick_absorb(now);
         self.tick_swap(now);
         self.tick_externals(now);
+        if let Some((target, at)) = self.seek
+            && now >= at
+        {
+            self.seek = None;
+            self.seek_guard = now + SEEK_GUARD;
+            effects.push(Effect::Media(MediaCommand::Seek(target)));
+        }
         self.expire_hidden(now);
         if let Some(t) = self.media_gone_since
             && now - t >= MEDIA_GONE_GRACE
@@ -1996,6 +2226,12 @@ impl App {
             add(t);
         }
         if let Some((t, _)) = self.swap {
+            add(t);
+        }
+        if let Some(t) = self.absorb {
+            add(if now < t { t } else { t + ABSORB_SWELL });
+        }
+        if let Some((_, t)) = self.seek {
             add(t);
         }
         if let Some(p) = &self.press
@@ -2177,16 +2413,25 @@ impl App {
         self.shape.fully_hidden(now)
     }
 
+    /// Bentuk yang terlihat sudah sampai (sisa getaran pegas tinggal beberapa piksel).
+    fn shape_arrived(&self, now: f64) -> bool {
+        let b = self.shape.geometry(now).bounds();
+        let t = self.shape.target().bounds().inflate(4.0);
+        self.swap.is_none() && b.x >= t.x && b.y >= t.y && b.right() <= t.right() && b.bottom() <= t.bottom()
+    }
+
     /// Area klik: bentuk akhir; selama transisi, gabungan bentuk awal & akhir (jendela hit
     /// tidak terlihat, jadi tidak perlu dipindah tiap frame).
     pub fn hit_shape(&mut self, now: f64) -> HitShape {
         if self.shape.is_animating(now)
             && let Some(r) = self.hit_transition
+            && !self.shape_arrived(now)
         {
             return HitShape {
                 pill: r,
                 radius: (r.h / 2.0).min(17.0),
                 bubble: None,
+                notch: self.shape.notch(),
             };
         }
         self.hit_transition = None;
@@ -2195,6 +2440,7 @@ impl App {
             pill: t.pill_rect(),
             radius: (t.h / 2.0).min(t.w / 2.0).min(42.0),
             bubble: t.bubble_rect(),
+            notch: self.shape.notch(),
         }
     }
 
@@ -2982,6 +3228,8 @@ mod phase6_tests {
     #[test]
     fn pause_menu_hides_island_and_menus_follow_language() {
         let mut app = App::new(Motion::default());
+        assert!(app.tray_menu_items().iter().any(|i| i.id == MENU_RESTART));
+        assert_eq!(app.on_menu(MENU_RESTART, 0.0, 0.0), vec![Effect::Restart]);
         app.on_media(Some(playing()), 0.0);
         app.on_menu(MENU_PAUSE, 1.0, 0.0);
         assert_eq!(app.presentation(), Presentation::Hidden);
@@ -3494,5 +3742,316 @@ mod update_tests {
         assert!(update_shown(&app));
         app.apply_config(c, 1.0);
         assert!(app.alert.is_none());
+    }
+}
+
+#[cfg(test)]
+mod touch_and_seek_tests {
+    use super::*;
+
+    fn playing() -> App {
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(tests::media(PlaybackStatus::Playing)), 0.0);
+        app.update_scene(0.0, 0.0);
+        app.update_scene(1.0, 0.0);
+        app
+    }
+
+    fn seeks(effects: &[Effect]) -> Vec<f64> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Media(MediaCommand::Seek(t)) => Some(*t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn touch_tap_opens_app_and_hold_expands() {
+        let mut app = playing();
+        let (x, y) = app.pill_center();
+        app.on_touch(TouchPhase::Down, x, y, 2.0, 0.0);
+        // Getaran kecil jari masih ketukan.
+        app.on_touch(TouchPhase::Move, x + 4.0, y + 3.0, 2.02, 0.0);
+        let effects = app.on_touch(TouchPhase::Up, x + 4.0, y + 3.0, 2.1, 0.0);
+        assert_eq!(effects, vec![Effect::OpenSource("Spotify.exe".into())]);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+
+        app.on_touch(TouchPhase::Down, x, y, 3.0, 0.0);
+        app.tick(3.0 + LONG_PRESS + 0.01);
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Media));
+        assert!(app.on_touch(TouchPhase::Up, x, y, 4.0, 0.0).is_empty());
+        assert_eq!(
+            app.presentation(),
+            Presentation::Expanded(ActivityKind::Media),
+            "mengangkat jari tidak menutup"
+        );
+        // Tidak ada kursor yang keluar: island menutup sendiri setelah beberapa saat.
+        app.tick(4.0 + TOUCH_COLLAPSE - 0.1);
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Media));
+        app.tick(4.0 + TOUCH_COLLAPSE + 0.1);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+    }
+
+    #[test]
+    fn touch_swipes_hide_and_close() {
+        let mut app = playing();
+        let (x, y) = app.pill_center();
+        app.on_touch(TouchPhase::Down, x, y, 2.0, 0.0);
+        for dx in [8.0, 30.0, 60.0] {
+            let e = app.on_touch(TouchPhase::Move, x + dx, y + 2.0, 2.05, 0.0);
+            assert!(e.is_empty(), "tanpa SetCapture mouse: {e:?}");
+        }
+        app.on_touch(TouchPhase::Up, x + 60.0, y, 2.1, 0.0);
+        assert_eq!(
+            app.presentation(),
+            Presentation::Idle,
+            "geser samping = sembunyikan"
+        );
+
+        let mut app = playing();
+        app.set_expanded(Some(ActivityKind::Media), 2.0);
+        app.update_scene(3.0, 0.0);
+        app.on_touch(TouchPhase::Down, x, 100.0, 4.0, 0.0);
+        app.on_touch(TouchPhase::Move, x, 100.0 - TOUCH_CLOSE - 5.0, 4.05, 0.0);
+        let e = app.on_touch(TouchPhase::Up, x, 100.0 - TOUCH_CLOSE - 5.0, 4.1, 0.0);
+        assert!(e.is_empty(), "geseran bukan ketukan tombol: {e:?}");
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+    }
+
+    #[test]
+    fn sliding_off_or_cancel_does_nothing() {
+        let mut app = playing();
+        let (x, y) = app.pill_center();
+        app.on_touch(TouchPhase::Down, x, y, 2.0, 0.0);
+        app.on_touch(TouchPhase::Move, x, y + 30.0, 2.05, 0.0);
+        app.tick(2.0 + LONG_PRESS + 0.1);
+        assert_eq!(
+            app.presentation(),
+            Presentation::Compact(ActivityKind::Media),
+            "geseran bukan tahan"
+        );
+        assert!(app.on_touch(TouchPhase::Up, x, y + 30.0, 3.0, 0.0).is_empty());
+
+        app.on_touch(TouchPhase::Down, x, y, 4.0, 0.0);
+        assert!(app.on_touch(TouchPhase::Cancel, x, y, 4.05, 0.0).is_empty());
+        app.tick(4.0 + LONG_PRESS + 0.1);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+        assert!(!app.hovering && app.press.is_none());
+    }
+
+    /// Setelah island tampak menutup, area bekasnya harus segera bisa diklik app di bawahnya
+    /// (pegas masih bergetar di bawah 1 px jauh lebih lama).
+    #[test]
+    fn click_area_shrinks_as_soon_as_the_island_looks_closed() {
+        let mut app = playing();
+        let compact = app.hit_shape(1.5).pill;
+        app.set_expanded(Some(ActivityKind::Media), 2.0);
+        app.update_scene(4.0, 0.0);
+        app.after_frame(4.0);
+        assert!(app.hit_shape(4.0).pill.h > 100.0);
+        app.set_expanded(None, 5.0);
+        assert!(app.hit_shape(5.1).pill.h > 100.0, "masih mengecil");
+        assert!(app.is_animating(5.6), "pegas belum diam");
+        assert_eq!(app.hit_shape(5.6).pill, compact);
+    }
+
+    #[test]
+    fn mouse_leaving_during_touch_keeps_the_touch() {
+        let mut app = playing();
+        let (x, y) = app.pill_center();
+        app.on_touch(TouchPhase::Down, x, y, 2.0, 0.0);
+        app.on_leave(2.1);
+        app.tick(2.0 + LONG_PRESS + 0.01);
+        assert_eq!(app.presentation(), Presentation::Expanded(ActivityKind::Media));
+    }
+
+    #[test]
+    fn hold_on_idle_pill_opens_menu() {
+        let mut app = App::new(Motion::default());
+        app.update_scene(0.0, 0.0);
+        let (x, y) = app.pill_center();
+        app.on_touch(TouchPhase::Down, x, y, 1.0, 0.0);
+        app.tick(1.6);
+        let e = app.on_touch(TouchPhase::Up, x, y, 1.7, 0.0);
+        assert_eq!(e, vec![Effect::ContextMenu { touch: true }]);
+        app.on_touch(TouchPhase::Down, x, y, 3.0, 0.0);
+        assert!(
+            app.on_touch(TouchPhase::Up, x, y, 3.1, 0.0).is_empty(),
+            "ketuk biasa"
+        );
+    }
+
+    #[test]
+    fn touch_scrubs_the_song() {
+        let mut app = playing();
+        app.set_expanded(Some(ActivityKind::Media), 2.0);
+        app.update_scene(2.0, 0.0);
+        app.update_scene(4.0, 0.0);
+        let f = app.scene.frame_of(Key::of("progress"), 4.0).unwrap();
+        let y = f.center_y();
+        app.on_touch(TouchPhase::Down, f.x + 2.0, y, 4.0, 0.0);
+        app.on_touch(TouchPhase::Move, f.center_x(), y, 4.1, 0.0);
+        let e = app.on_touch(TouchPhase::Up, f.center_x(), y, 4.2, 0.0);
+        let at = seeks(&e);
+        assert_eq!(at.len(), 1, "{e:?}");
+        assert!((at[0] - 100.0).abs() < 1.0, "tengah lagu 200 dtk: {at:?}");
+    }
+
+    #[test]
+    fn shift_scroll_seeks_once_after_the_wheel_settles() {
+        let mut app = playing();
+        // Posisi awal 10 dtk, dua notch maju = 20 dtk.
+        assert!(app.on_shift_wheel(120, 2.0, 0.0).is_empty());
+        assert!(app.on_shift_wheel(120, 2.1, 0.0).is_empty());
+        assert!(matches!(
+            app.alert.as_ref().unwrap().kind,
+            AlertKind::Seek { position, forward: true, .. } if position == 20.0
+        ));
+        assert!(seeks(&app.tick(2.15)).is_empty(), "roda belum diam");
+        assert!(app.next_deadline(2.15).unwrap() <= 2.1 + SEEK_SETTLE + 1e-9);
+        assert_eq!(seeks(&app.tick(2.1 + SEEK_SETTLE + 0.01)), vec![20.0]);
+        assert!(seeks(&app.tick(3.5)).is_empty(), "dikirim sekali");
+        // Tidak melewati awal lagu.
+        app.on_shift_wheel(-120 * 10, 5.0, 0.0);
+        assert_eq!(seeks(&app.tick(6.0)), vec![0.0]);
+    }
+
+    #[test]
+    fn stale_position_right_after_seek_is_ignored() {
+        let mut app = playing();
+        app.on_shift_wheel(240, 2.0, 0.0);
+        app.on_media(Some(tests::media(PlaybackStatus::Playing)), 2.05);
+        assert_eq!(app.media.as_ref().unwrap().position, 20.0, "belum dikirim");
+        app.tick(2.2);
+        app.on_media(Some(tests::media(PlaybackStatus::Playing)), 2.3);
+        assert_eq!(app.media.as_ref().unwrap().position, 20.0, "baru dikirim");
+        app.on_media(Some(tests::media(PlaybackStatus::Playing)), 5.0);
+        assert_eq!(app.media.as_ref().unwrap().position, 10.0, "pemutar yang benar");
+        // Ganti lagu membatalkan seek yang tertunda.
+        app.on_shift_wheel(120, 6.0, 0.0);
+        let next = MediaSnapshot {
+            title: "Lagu lain".into(),
+            ..tests::media(PlaybackStatus::Playing)
+        };
+        app.on_media(Some(next), 6.05);
+        assert!(seeks(&app.tick(7.0)).is_empty());
+    }
+
+    #[test]
+    fn shift_scroll_needs_a_seekable_song() {
+        let mut app = App::new(Motion::default());
+        assert!(app.on_shift_wheel(120, 1.0, 0.0).is_empty());
+        assert!(app.alert.is_none() && app.seek.is_none());
+        let mut m = tests::media(PlaybackStatus::Playing);
+        m.can_seek = false;
+        app.on_media(Some(m), 1.0);
+        app.on_shift_wheel(120, 2.0, 0.0);
+        assert!(app.alert.is_none() && app.seek.is_none());
+        // Timer yang sedang tampil tidak ikut berubah oleh Shift+scroll.
+        let mut app = playing();
+        app.start_timer(300.0, 1.0);
+        app.on_shift_wheel(120, 2.0, 0.0);
+        assert_eq!(app.timer.as_ref().unwrap().0.duration, 300.0);
+        assert!(app.seek.is_some());
+    }
+}
+
+#[cfg(test)]
+mod absorb_tests {
+    use super::tests::media;
+    use super::*;
+
+    fn with_art(status: PlaybackStatus) -> MediaSnapshot {
+        let pixels = vec![255u8; 4 * 4 * 4];
+        MediaSnapshot {
+            artwork: Some(Artwork {
+                id: 7,
+                size: 4,
+                pixels: std::sync::Arc::new(pixels),
+                dominant: [255, 255, 255],
+            }),
+            ..media(status)
+        }
+    }
+
+    fn width(app: &App, t: f64) -> f32 {
+        app.geometry(t).hw * 2.0
+    }
+
+    #[test]
+    fn island_waits_for_the_artwork_then_swells_and_opens() {
+        let mut app = App::new(Motion::default());
+        let song = with_art(PlaybackStatus::Playing);
+        assert!(app.absorb_source(Some(&song), 10.0).is_some());
+        app.begin_absorb(10.45);
+        app.on_media(Some(song), 10.0);
+        assert_eq!(app.presentation(), Presentation::Compact(ActivityKind::Media));
+        // Selama terbang: tetap diam, bangun lagi tepat saat sampul tiba.
+        app.tick(10.2);
+        assert_eq!((width(&app, 10.4), app.geometry(10.4).hh * 2.0), (126.0, 37.0));
+        assert!(app.next_deadline(10.2).is_some_and(|d| (d - 10.45).abs() < 1e-9));
+        // Tiba: membengkak vertikal, belum melebar.
+        app.tick(10.45);
+        let peak = app.geometry(10.45 + ABSORB_SWELL);
+        assert!(peak.hh * 2.0 > 48.0 && peak.hw * 2.0 < 126.5, "{peak:?}");
+        app.tick(10.45 + ABSORB_SWELL);
+        app.tick(10.45 + ABSORB_OPEN + 0.001);
+        // Melebar melewati ukuran compact ±15%, lalu diam tepat di ukurannya.
+        let target = ShapeTarget::for_presentation(app.presentation()).w;
+        let widest = (0..200)
+            .map(|i| width(&app, 10.6 + i as f64 * 0.005))
+            .fold(0.0f32, f32::max);
+        let over = (widest - target) / (target - 126.0);
+        assert!((0.10..0.20).contains(&over), "lewat {over}");
+        assert!((width(&app, 14.0) - target).abs() < 0.05);
+        assert!((app.geometry(14.0).hh * 2.0 - 37.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn opening_during_the_flight_does_not_wait() {
+        let mut app = App::new(Motion::default());
+        app.begin_absorb(10.45);
+        app.on_media(Some(with_art(PlaybackStatus::Playing)), 10.0);
+        app.set_expanded(Some(ActivityKind::Media), 10.1);
+        assert!(app.absorb.is_none() && app.swap.is_none());
+        app.tick(10.5);
+        assert!(width(&app, 10.5) > 300.0, "langsung terbuka");
+        assert!(
+            (app.geometry(13.0).hh * 2.0 - 196.0).abs() < 0.05,
+            "tanpa bengkak"
+        );
+    }
+
+    #[test]
+    fn only_new_music_from_a_calm_island_is_absorbed() {
+        let playing = with_art(PlaybackStatus::Playing);
+        let calm = App::new(Motion::default());
+        assert!(calm.absorb_source(None, 5.0).is_none());
+        assert!(
+            calm.absorb_source(Some(&with_art(PlaybackStatus::Paused)), 5.0)
+                .is_none()
+        );
+        assert!(
+            calm.absorb_source(Some(&media(PlaybackStatus::Playing)), 5.0)
+                .is_none(),
+            "tanpa sampul"
+        );
+        // Lagu berikutnya di app yang sama: bukan awal musik.
+        let mut app = App::new(Motion::default());
+        app.on_media(Some(playing.clone()), 5.0);
+        assert!(app.absorb_source(Some(&playing), 6.0).is_none());
+        // Dimatikan di Settings, animasi dikurangi, dijeda, aktivitas lain sedang tampil.
+        let mut app = App::new(Motion::default());
+        let mut config = Config::default();
+        config.media.absorb = false;
+        app.apply_config(config, 5.0);
+        assert!(app.absorb_source(Some(&playing), 6.0).is_none());
+        let app = App::new(Motion { reduced: true });
+        assert!(app.absorb_source(Some(&playing), 6.0).is_none());
+        let mut app = App::new(Motion::default());
+        app.start_stopwatch(5.0);
+        assert!(app.absorb_source(Some(&playing), 6.0).is_none());
     }
 }

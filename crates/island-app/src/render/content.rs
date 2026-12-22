@@ -430,21 +430,22 @@ impl ContentCache {
 
     /// Geometri pemotong konten: pil + lingkaran split.
     pub fn shape_mask(&self, g: &ShapeGeometry) -> Result<ID2D1Geometry> {
+        // Mode notch: sisi atas lurus sampai ke tepi layar.
+        let extend = |r: Rect, by: f32| {
+            let by = if g.notch { by } else { 0.0 };
+            Rect::new(r.x, r.y - by, r.w, r.h + by)
+        };
         unsafe {
             let pill: ID2D1Geometry = self
                 .factory
-                .CreateRoundedRectangleGeometry(&rounded(g.pill(), g.radius))?
+                .CreateRoundedRectangleGeometry(&rounded(extend(g.pill(), super::notch_extend(g)), g.radius))?
                 .cast()?;
-            match g.bubble {
+            match g.bubble_rect() {
                 None => Ok(pill),
-                Some((x, y, r)) => {
+                Some(b) => {
                     let circle: ID2D1Geometry = self
                         .factory
-                        .CreateEllipseGeometry(&D2D1_ELLIPSE {
-                            point: v(x, y),
-                            radiusX: r,
-                            radiusY: r,
-                        })?
+                        .CreateRoundedRectangleGeometry(&rounded(extend(b, b.h), b.w / 2.0))?
                         .cast()?;
                     Ok(self
                         .factory
@@ -518,6 +519,26 @@ impl ContentCache {
             }
             cache.insert(key, entry.clone());
             Ok(entry)
+        }
+    }
+
+    /// Gambar yang sudah diunggah ([`Self::ensure_image`]) dengan sudut membulat; belum ada → abu-abu.
+    pub fn draw_artwork(&self, d2d: &ID2D1DeviceContext, id: u64, frame: Rect, corner: f32) {
+        let rr = rounded(frame, corner * frame.w);
+        unsafe {
+            match self.images.get(&id) {
+                Some((brush, size)) => {
+                    brush.SetTransform(
+                        &(Matrix3x2::scale(frame.w / size, frame.h / size)
+                            * Matrix3x2::translation(frame.x, frame.y)),
+                    );
+                    d2d.FillRoundedRectangle(&rr, brush);
+                }
+                None => {
+                    self.brush.SetColor(&d2c(Color::WHITE.with_alpha(0.15)));
+                    d2d.FillRoundedRectangle(&rr, &self.brush);
+                }
+            }
         }
     }
 
@@ -621,22 +642,7 @@ impl ContentCache {
                         d2d.DrawTextLayout(v(frame.x, y), &layout, &self.brush, TEXT_OPTIONS);
                     }
                 }
-                Content::Artwork { id, corner } => {
-                    let rr = rounded(frame, corner * frame.w);
-                    match self.images.get(id) {
-                        Some((brush, size)) => {
-                            brush.SetTransform(
-                                &(Matrix3x2::scale(frame.w / size, frame.h / size)
-                                    * Matrix3x2::translation(frame.x, frame.y)),
-                            );
-                            d2d.FillRoundedRectangle(&rr, brush);
-                        }
-                        None => {
-                            self.brush.SetColor(&d2c(Color::WHITE.with_alpha(0.15)));
-                            d2d.FillRoundedRectangle(&rr, &self.brush);
-                        }
-                    }
-                }
+                Content::Artwork { id, corner } => self.draw_artwork(d2d, *id, frame, *corner),
                 Content::Glyph {
                     glyph,
                     color,

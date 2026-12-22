@@ -44,4 +44,5 @@ di [`docs/analisis-dynamic-island.md`](../analisis-dynamic-island.md).
   sejenis yang diperbarui (volume) tetap diperbarui di tempat tanpa animasi ulang.
 - Kurva dikunci test (`iphone_fidelity`, `choreography_tests`): perubahan spring yang menjauh dari
   data iPhone akan gagal test.
-- Animasi "menyerap" saat musik mulai belum ditiru (butuh posisi jendela sumber).
+- Animasi "menyerap" saat musik mulai belum ditiru (butuh posisi jendela sumber). *(Menyusul di
+  [ADR 0020](0020-notch-menyerap-test-render.md).)*

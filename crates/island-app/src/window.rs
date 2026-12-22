@@ -5,11 +5,13 @@ use std::cell::{Cell, RefCell};
 
 use anyhow::{Context, Result};
 use island_config::HotkeySpec;
-use island_core::shape::{CANVAS_H, CANVAS_W};
+use island_core::shape::{self, CANVAS_H, CANVAS_W};
 use island_core::{LockKey, Rect};
+use island_display::Choice;
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateEllipticRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, HMONITOR,
+    CombineRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, RGN_OR, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -27,6 +29,10 @@ use windows::Win32::System::SystemServices::{
 use windows::Win32::UI::Accessibility::{
     HCF_HIGHCONTRASTON, HIGHCONTRASTW, HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent,
 };
+use windows::Win32::UI::Controls::{
+    FEEDBACK_PEN_PRESSANDHOLD, FEEDBACK_PEN_RIGHTTAP, FEEDBACK_TOUCH_PRESSANDHOLD, FEEDBACK_TOUCH_RIGHTTAP,
+    SetWindowFeedbackSetting,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
@@ -35,6 +41,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, ReleaseCapture,
     SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, UnregisterHotKey, VK_CAPITAL, VK_NUMLOCK,
 };
+use windows::Win32::UI::Input::Pointer::GetPointerType;
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK,
     RIM_TYPEKEYBOARD, RegisterRawInputDevices,
@@ -53,6 +60,16 @@ pub enum Button {
     Middle,
 }
 
+/// Tahap sentuhan jari/pena (satu jari; jari berikutnya diabaikan).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+    /// Diambil alih sistem (mis. gestur tepi layar): batalkan tanpa aksi.
+    Cancel,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotkey {
     Quit,
@@ -69,6 +86,8 @@ pub enum UiEvent {
     Up(Button, i32, i32),
     Move(i32, i32),
     Leave,
+    /// Jari/pena; koordinat layar (px).
+    Touch(TouchPhase, i32, i32),
     Hotkey(Hotkey),
     /// Jendela aktif berganti / app fullscreen dibuka/ditutup → periksa ulang fullscreen.
     Foreground,
@@ -77,7 +96,10 @@ pub enum UiEvent {
     /// Provider mengirim data (lihat antrean di main).
     Wake,
     /// Roda mouse di atas island (kelipatan 120 per notch).
-    Wheel(i32),
+    Wheel {
+        delta: i32,
+        shift: bool,
+    },
     /// Status daya berubah (charger, persen baterai, penghemat energi).
     Power,
     /// Brightness layar internal (0..100) dari power setting.
@@ -132,6 +154,8 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 4;
 // Didefinisikan di Win32_UI_Controls; disalin agar tidak menarik seluruh fitur itu.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Shift ditahan saat roda mouse diputar (word rendah `WM_MOUSEWHEEL`).
+const MK_SHIFT: usize = 0x0004;
 const ABN_FULLSCREENAPP: usize = 2;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const WTS_SESSION_UNLOCK: usize = 8;
@@ -145,6 +169,8 @@ thread_local! {
     // saat SetWindowPos/SetWindowRgn mengirim pesan sinkron); ia hanya mengantre event.
     static EVENTS: RefCell<Vec<UiEvent>> = const { RefCell::new(Vec::new()) };
     static TRACKING: Cell<bool> = const { Cell::new(false) };
+    /// Pointer (jari/pena) yang sedang menyentuh island.
+    static TOUCH: Cell<Option<u32>> = const { Cell::new(None) };
     // Hotkey terdaftar: (id RegisterHotKey, aksi).
     static HOTKEY_IDS: RefCell<Vec<(i32, Hotkey)>> = const { RefCell::new(Vec::new()) };
     // Pesan "TaskbarCreated" (Explorer restart → ikon tray dipasang lagi).
@@ -290,16 +316,115 @@ struct Placement {
     scale: f32,
 }
 
-fn primary_placement() -> Result<Placement> {
+fn monitor_rect(monitor: HMONITOR) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcMonitor)
+}
+
+fn primary_monitor() -> HMONITOR {
+    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+}
+
+/// Monitor untuk pilihan di config. Monitor yang dipilih tidak tersambung → monitor utama.
+/// `current` dipertahankan bila tidak ada app aktif yang jelas (desktop, taskbar).
+fn choose_monitor(choice: &Choice, current: Option<HMONITOR>) -> HMONITOR {
+    match choice {
+        Choice::Primary => primary_monitor(),
+        Choice::Id(id) => island_display::find(&island_display::list(), id)
+            .map_or_else(primary_monitor, |m| HMONITOR(m.handle as *mut _)),
+        Choice::Active => active_app_monitor()
+            .or(current.filter(|m| monitor_rect(*m).is_some()))
+            .unwrap_or_else(primary_monitor),
+    }
+}
+
+/// Desktop, taskbar, Start, dan sejenisnya: bukan "app".
+fn is_shell_window(hwnd: HWND) -> bool {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "Windows.UI.Core.CoreWindow",
+    ]
+    .contains(&String::from_utf16_lossy(&class[..n]).as_str())
+}
+
+fn is_own_window(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid == std::process::id()
+}
+
+fn active_app_monitor() -> Option<HMONITOR> {
     unsafe {
-        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        GetMonitorInfoW(monitor, &mut info)
-            .ok()
-            .context("GetMonitorInfoW")?;
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() || is_own_window(fg) || is_shell_window(fg) || IsIconic(fg).as_bool() {
+            return None;
+        }
+        let m = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
+        (!m.is_invalid()).then_some(m)
+    }
+}
+
+/// Jendela menutupi seluruh monitor `m` (bukan sekadar maximize).
+fn covers(hwnd: HWND, m: &RECT) -> bool {
+    let mut r = RECT::default();
+    unsafe {
+        !IsZoomed(hwnd).as_bool()
+            && GetWindowRect(hwnd, &mut r).is_ok()
+            && r.left <= m.left
+            && r.top <= m.top
+            && r.right >= m.right
+            && r.bottom >= m.bottom
+    }
+}
+
+struct TopSearch {
+    monitor: HMONITOR,
+    rect: RECT,
+    covered: bool,
+}
+
+/// Telusuri jendela dari yang paling depan; berhenti di app pertama pada monitor yang dicari.
+unsafe extern "system" fn find_top_window(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+    unsafe {
+        let s = &mut *(data.0 as *mut TopSearch);
+        let next = true.into();
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || is_own_window(hwnd) {
+            return next;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        // Overlay, tooltip, dan taskbar bukan app layar penuh.
+        if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)).0 != 0
+            || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) != s.monitor
+        {
+            return next;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+        if cloaked != 0 {
+            return next;
+        }
+        s.covered = !is_shell_window(hwnd) && covers(hwnd, &s.rect);
+        // Jendela kecil always-on-top (mis. video mini) tidak menyembunyikan app di bawahnya.
+        if !s.covered && ex.contains(WS_EX_TOPMOST) {
+            return next;
+        }
+        false.into()
+    }
+}
+
+fn placement_on(monitor: HMONITOR, notch: bool) -> Result<Placement> {
+    unsafe {
+        let rc = monitor_rect(monitor).context("GetMonitorInfoW")?;
         let (mut dpi_x, mut dpi_y) = (96, 96);
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)?;
         let scale = dpi_x as f32 / 96.0;
@@ -307,8 +432,9 @@ fn primary_placement() -> Result<Placement> {
             (CANVAS_W * scale).round() as u32,
             (CANVAS_H * scale).round() as u32,
         );
-        let rc = info.rcMonitor;
-        let origin = (rc.left + ((rc.right - rc.left) - size.0 as i32) / 2, rc.top);
+        // Mode notch: garis TOP kanvas digeser ke tepi layar; tata letak isi tidak berubah.
+        let up = if notch { shape::notch_shift(scale) } else { 0 };
+        let origin = (rc.left + ((rc.right - rc.left) - size.0 as i32) / 2, rc.top - up);
         Ok(Placement {
             monitor,
             monitor_rect: rc,
@@ -325,21 +451,25 @@ pub struct HitShape {
     pub pill: Rect,
     pub radius: f32,
     pub bubble: Option<Rect>,
+    /// Mode notch: area klik lurus sampai ke tepi atas layar.
+    pub notch: bool,
 }
 
 pub struct IslandWindows {
     pub visual: HWND,
     hit: HWND,
+    choice: Choice,
+    notch: bool,
     placement: Placement,
     hit_origin: (i32, i32),
-    last_hit: Option<[i32; 9]>,
-    hook: HWINEVENTHOOK,
+    last_hit: Option<[i32; 10]>,
+    hooks: Vec<HWINEVENTHOOK>,
     power: Vec<HPOWERNOTIFY>,
     hidden: bool,
 }
 
 impl IslandWindows {
-    pub fn create() -> Result<Self> {
+    pub fn create(choice: Choice, notch: bool) -> Result<Self> {
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
             for class in [VISUAL_CLASS, HIT_CLASS] {
@@ -355,7 +485,7 @@ impl IslandWindows {
                     anyhow::bail!("RegisterClassExW gagal");
                 }
             }
-            let placement = primary_placement()?;
+            let placement = placement_on(choose_monitor(&choice, None), notch)?;
             let (x, y) = placement.origin;
             let (cw, ch) = placement.size;
 
@@ -400,6 +530,23 @@ impl IslandWindows {
             )
             .context("CreateWindowExW (hit)")?;
 
+            // Tahan = buka island, bukan klik kanan: matikan animasi lingkaran/kotak bawaan Windows.
+            for feedback in [
+                FEEDBACK_TOUCH_PRESSANDHOLD,
+                FEEDBACK_TOUCH_RIGHTTAP,
+                FEEDBACK_PEN_PRESSANDHOLD,
+                FEEDBACK_PEN_RIGHTTAP,
+            ] {
+                let off = windows::core::BOOL(0);
+                let _ = SetWindowFeedbackSetting(
+                    hit,
+                    feedback,
+                    0,
+                    size_of_val(&off) as u32,
+                    Some(&off as *const _ as *const _),
+                );
+            }
+
             TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
 
             // Notifikasi app fullscreen dari shell (tanpa memesan ruang layar).
@@ -411,16 +558,23 @@ impl IslandWindows {
             };
             SHAppBarMessage(ABM_NEW, &mut abd);
 
-            // Jendela aktif berganti → cek fullscreen & tegaskan ulang topmost.
-            let hook = SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
-                None,
-                Some(foreground_hook),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-            );
+            // Jendela aktif berganti, atau selesai digeser (bisa pindah monitor) → cek fullscreen,
+            // monitor app aktif, & tegaskan ulang topmost.
+            let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND]
+                .map(|event| {
+                    SetWinEventHook(
+                        event,
+                        event,
+                        None,
+                        Some(foreground_hook),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                })
+                .into_iter()
+                .filter(|h| !h.is_invalid())
+                .collect();
 
             // Notifikasi daya: charger, persen baterai, battery saver, energy saver (Win11).
             let power = [
@@ -454,14 +608,28 @@ impl IslandWindows {
             Ok(Self {
                 visual,
                 hit,
+                choice,
+                notch,
                 placement,
                 hit_origin: (0, 0),
                 last_hit: None,
-                hook,
+                hooks,
                 power,
                 hidden: true,
             })
         }
+    }
+
+    /// Titik kanvas (DIP) dalam piksel layar.
+    pub fn canvas_to_screen(&self, x: f32, y: f32) -> (f32, f32) {
+        let p = &self.placement;
+        (p.origin.0 as f32 + x * p.scale, p.origin.1 as f32 + y * p.scale)
+    }
+
+    /// Persegi monitor tempat island berada: (kiri, atas, kanan, bawah) piksel layar.
+    pub fn monitor_bounds(&self) -> (i32, i32, i32, i32) {
+        let r = &self.placement.monitor_rect;
+        (r.left, r.top, r.right, r.bottom)
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -546,9 +714,34 @@ impl IslandWindows {
         )
     }
 
+    /// Ubah koordinat layar (px) menjadi DIP kanvas.
+    pub fn screen_to_canvas(&self, x: i32, y: i32) -> (f32, f32) {
+        let p = &self.placement;
+        (
+            (x - p.origin.0) as f32 / p.scale,
+            (y - p.origin.1) as f32 / p.scale,
+        )
+    }
+
+    /// Ganti pilihan monitor dan gaya. `true` jika berbeda (panggil [`Self::reposition`]).
+    pub fn set_layout(&mut self, choice: Choice, notch: bool) -> bool {
+        let changed = self.choice != choice || self.notch != notch;
+        self.choice = choice;
+        self.notch = notch;
+        changed
+    }
+
+    /// Mode "ikuti app aktif": app aktif sekarang ada di monitor lain.
+    pub fn active_monitor_changed(&self) -> bool {
+        self.choice == Choice::Active && active_app_monitor().is_some_and(|m| m != self.placement.monitor)
+    }
+
     /// Hitung ulang monitor & skala. `true` jika ukuran kanvas (px) berubah.
     pub fn reposition(&mut self) -> Result<bool> {
-        let new = primary_placement()?;
+        let new = placement_on(
+            choose_monitor(&self.choice, Some(self.placement.monitor)),
+            self.notch,
+        )?;
         let resized = new.size != self.placement.size;
         unsafe {
             SetWindowPos(
@@ -571,7 +764,15 @@ impl IslandWindows {
         let s = self.placement.scale;
         let px = |v: f32| (v * s).round() as i32;
         let bounds = shape.bubble.map_or(shape.pill, |b| shape.pill.union(&b));
-        let (x0, y0) = (px(bounds.x), px(bounds.y));
+        // Mode notch: area klik mulai tepat dari tepi layar.
+        let top = |y: f32| {
+            if shape.notch {
+                px(y).min(shape::notch_shift(s))
+            } else {
+                px(y)
+            }
+        };
+        let (x0, y0) = (px(bounds.x), top(bounds.y));
         let key = [
             px(shape.pill.x),
             px(shape.pill.y),
@@ -582,6 +783,7 @@ impl IslandWindows {
             shape.bubble.map_or(0, |b| px(b.y)),
             shape.bubble.map_or(0, |b| px(b.w)),
             px(bounds.right()),
+            y0,
         ];
         if self.last_hit == Some(key) {
             return;
@@ -599,20 +801,26 @@ impl IslandWindows {
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             );
             let d = px(shape.radius) * 2;
+            // Sudut atas region jatuh di luar jendela bila bentuknya menempel ke tepi layar.
+            let up = if shape.notch { d } else { 0 };
             let rgn = CreateRoundRectRgn(
                 px(shape.pill.x) - x0,
-                px(shape.pill.y) - y0,
+                top(shape.pill.y) - y0 - up,
                 px(shape.pill.right()) - x0 + 1,
                 px(shape.pill.bottom()) - y0 + 1,
                 d,
                 d,
             );
             if let Some(b) = shape.bubble {
-                let circle = CreateEllipticRgn(
+                let d = px(b.w);
+                let up = if shape.notch { d } else { 0 };
+                let circle = CreateRoundRectRgn(
                     px(b.x) - x0,
-                    px(b.y) - y0,
+                    top(b.y) - y0 - up,
                     px(b.right()) - x0 + 1,
                     px(b.bottom()) - y0 + 1,
+                    d,
+                    d,
                 );
                 CombineRgn(Some(rgn), Some(rgn), Some(circle), RGN_OR);
                 let _ = DeleteObject(circle.into());
@@ -636,43 +844,37 @@ impl IslandWindows {
 
     /// `true` jika ada aplikasi fullscreen (game, video F11, presentasi) di monitor island.
     pub fn fullscreen_app_active(&self) -> bool {
+        let p = &self.placement;
         unsafe {
+            let fg = GetForegroundWindow();
+            let fg_here = fg.is_invalid() || MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY) == p.monitor;
+            // Game Direct3D eksklusif hanya menutupi monitornya sendiri; mode presentasi Windows
+            // berlaku untuk semua monitor.
             if let Ok(state) = SHQueryUserNotificationState()
-                && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE)
+                && (state == QUNS_PRESENTATION_MODE || (state == QUNS_RUNNING_D3D_FULL_SCREEN && fg_here))
             {
                 return true;
             }
-            let fg = GetForegroundWindow();
-            if fg.is_invalid() || fg == self.visual || fg == self.hit || IsZoomed(fg).as_bool() {
+            if fg.is_invalid() || is_own_window(fg) {
                 return false;
             }
-            let mut class = [0u16; 64];
-            let n = GetClassNameW(fg, &mut class) as usize;
-            let class = String::from_utf16_lossy(&class[..n]);
-            if [
-                "Progman",
-                "WorkerW",
-                "Shell_TrayWnd",
-                "Windows.UI.Core.CoreWindow",
-            ]
-            .contains(&class.as_str())
-            {
-                return false;
+            if fg_here {
+                return !is_shell_window(fg) && covers(fg, &p.monitor_rect);
             }
-            if MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY) != self.placement.monitor {
-                return false;
-            }
-            let mut r = RECT::default();
-            if GetWindowRect(fg, &mut r).is_err() {
-                return false;
-            }
-            let m = self.placement.monitor_rect;
-            r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+            // App aktif ada di monitor lain: video layar penuh di monitor island tetap dihormati.
+            let mut search = TopSearch {
+                monitor: p.monitor,
+                rect: p.monitor_rect,
+                covered: false,
+            };
+            let _ = EnumWindows(Some(find_top_window), LPARAM(&mut search as *mut _ as isize));
+            search.covered
         }
     }
 
-    /// Menu konteks di posisi kursor.
-    pub fn popup_menu(&self, items: &[MenuItem]) -> Option<u32> {
+    /// Menu konteks di posisi kursor, atau di bawah pil bila dibuka dengan sentuhan (kursor mouse
+    /// bisa berada di tempat lain).
+    pub fn popup_menu(&self, items: &[MenuItem], touch: bool) -> Option<u32> {
         unsafe {
             let menu = CreatePopupMenu().ok()?;
             for item in items {
@@ -688,11 +890,21 @@ impl IslandWindows {
                 }
             }
             let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
+            let mut align = TPM_LEFTALIGN;
+            let mut r = RECT::default();
+            if touch && GetWindowRect(self.hit, &mut r).is_ok() {
+                pt = POINT {
+                    x: (r.left + r.right) / 2,
+                    y: r.bottom,
+                };
+                align = TPM_CENTERALIGN;
+            } else {
+                let _ = GetCursorPos(&mut pt);
+            }
             let _ = SetForegroundWindow(self.hit);
             let cmd = TrackPopupMenu(
                 menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                align | TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
                 pt.x,
                 pt.y,
                 None,
@@ -715,8 +927,8 @@ impl Drop for IslandWindows {
                 ..Default::default()
             };
             SHAppBarMessage(ABM_REMOVE, &mut abd);
-            if !self.hook.is_invalid() {
-                let _ = UnhookWinEvent(self.hook);
+            for h in self.hooks.drain(..) {
+                let _ = UnhookWinEvent(h);
             }
             for h in self.power.drain(..) {
                 let _ = UnregisterPowerSettingNotification(h);
@@ -745,10 +957,53 @@ fn mouse_xy(lparam: LPARAM) -> (i32, i32) {
     )
 }
 
+/// Jari/pena ditangani sendiri, bukan lewat klik mouse tiruan Windows: tiruan itu baru datang setelah
+/// jari diangkat, dan menahan jari dianggap klik kanan. `false` = biarkan Windows menanganinya (mouse,
+/// pena yang melayang, tombol samping pena).
+fn handle_pointer(msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+    let id = (wparam.0 & 0xFFFF) as u32;
+    let flags = ((wparam.0 >> 16) & 0xFFFF) as u32;
+    let (x, y) = mouse_xy(lparam);
+    if msg == WM_POINTERDOWN {
+        let mut kind = POINTER_INPUT_TYPE::default();
+        if unsafe { GetPointerType(id, &mut kind) }.is_err() {
+            return false;
+        }
+        let pen = kind == PT_PEN && flags & POINTER_MESSAGE_FLAG_SECONDBUTTON == 0;
+        if kind != PT_TOUCH && !pen {
+            return false;
+        }
+        if flags & POINTER_MESSAGE_FLAG_PRIMARY != 0 {
+            TOUCH.set(Some(id));
+            push(UiEvent::Touch(TouchPhase::Down, x, y));
+        }
+        return true; // jari kedua dan seterusnya: ditelan
+    }
+    if TOUCH.get() != Some(id) {
+        return false;
+    }
+    let phase = match msg {
+        WM_POINTERUPDATE => TouchPhase::Move,
+        WM_POINTERUP if flags & POINTER_MESSAGE_FLAG_CANCELED == 0 => TouchPhase::Up,
+        _ => TouchPhase::Cancel,
+    };
+    if phase != TouchPhase::Move {
+        TOUCH.set(None);
+    }
+    push(UiEvent::Touch(phase, x, y));
+    true
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_POINTERACTIVATE => LRESULT(PA_NOACTIVATE as isize),
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED
+                if handle_pointer(msg, wparam, lparam) =>
+            {
+                LRESULT(0)
+            }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
                 let (x, y) = mouse_xy(lparam);
                 let button = match msg {
@@ -816,7 +1071,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {
-                push(UiEvent::Wheel(((wparam.0 >> 16) & 0xFFFF) as i16 as i32));
+                push(UiEvent::Wheel {
+                    delta: ((wparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                    shift: wparam.0 & MK_SHIFT != 0,
+                });
                 LRESULT(0)
             }
             WM_POWERBROADCAST => {

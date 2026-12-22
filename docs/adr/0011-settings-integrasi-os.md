@@ -22,6 +22,10 @@
   `.tmp` lalu di-rename.
 - File rusak saat mulai → island memakai default dan menampilkan alert "Config tidak valid".
   Saat hot reload, config terakhir yang valid tetap dipakai.
+- File yang tidak bisa dibaca bukan file kosong: file yang sedang dikunci app lain dicoba lagi (±10 dtk),
+  dan file yang bukan UTF-8 dilaporkan tidak valid. Keduanya tidak mengembalikan pengaturan ke bawaan.
+- Menyimpan di atas file yang tidak valid menyalinnya dulu ke `config.toml.bak`, supaya satu salah
+  ketik tidak menghilangkan semua pengaturan.
 
 ### Hot reload
 

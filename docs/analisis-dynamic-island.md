@@ -38,7 +38,7 @@ Island seakurat mungkin. Semua angka di bawah diukur dari frame video, bukan per
 | 1:45–1:49 | Screen mirroring | Compact 186 | — |
 | 1:53–2:05 | SharePlay | Compact 196–202; banner 369,5×62 | — |
 | 2:09–2:13 | AirDrop | Compact 190 | Shelf (seret file ke island) |
-| 2:17–2:21 | Personal Hotspot | Compact 199 | — |
+| 2:17–2:21 | Personal Hotspot | Compact 199 | Hotspot seluler: cincin hijau + jumlah perangkat (ADR 0015) |
 | 2:25–2:29 | Data seluler mati | Kartu 376×182, sudut ±37–40 | Kartu notifikasi dengan tombol (API eksternal) |
 | 2:33–2:43 | Voice Memos | Compact 237–252, titik merah + waktu | Indikator privasi mikrofon |
 | 2:47–2:59 | Rekam layar | Compact 175–185, titik merah | Indikator privasi |
@@ -111,8 +111,9 @@ dari jarak 73 pt. Hal ini dikunci oleh test `iphone_fidelity` di `island-core/sr
 4. **Menutup:** isi memudar, memburam, dan mengecil bersama bentuk. Kartu tetap bersudut bulat sampai
    menjadi kapsul.
 5. **Musik mulai ("menyerap").** Artwork app terbang ke island, island membengkak vertikal 37 → 51 pt
-   selama ±0,1–0,15 dtk, kembali diam, lalu melebar ke compact dengan lewat ±15%. Ini **belum
-   ditiru**: di Windows island tidak tahu posisi jendela app yang memutar musik.
+   selama ±0,1–0,15 dtk, kembali diam, lalu melebar ke compact dengan lewat ±15%.
+   → sampul terbang dari jendela app, `SWELL`, lalu `Spring::ABSORB`
+   ([ADR 0020](adr/0020-notch-menyerap-test-render.md)). Tanpa jendela yang terlihat: transisi biasa.
 
 ## 6. Gaya UI
 
@@ -187,10 +188,9 @@ bentuk akhirnya.
 
 ## 8. Belum ditiru, dan alasannya
 
-- **Panggilan berlangsung, SharePlay, Hotspot, Find My, screen mirroring, Face ID di aplikasi.**
+- **Panggilan berlangsung, SharePlay, Find My, screen mirroring, Face ID di aplikasi.**
   Windows tidak menyediakan sumber data umum untuk fitur-fitur ini. App pihak ketiga bisa
   menampilkannya lewat API eksternal (`docs/api.md`).
-- **Animasi "menyerap" saat musik mulai** (§5.5): butuh posisi jendela sumber.
 - **Halo abu-abu tipis di sekitar kartu saat menutup.** Pada iPhone ini efek dari latar terang di
   belakang kartu. Shader kita sudah punya bayangan lembut, tetapi efek halo ini tidak ditambah.
 - **Ikon AirPlay di kartu musik.** Windows tidak punya padanan langsung untuk memilih output dari
